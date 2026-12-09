@@ -24,7 +24,7 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss(), copyAssetsPlugin()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': process.cwd(),
       },
     },
     server: {
