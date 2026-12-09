@@ -1,0 +1,8 @@
+{
+  "name": "RADIG-MADITA — Raport Digital Madrasah Diniyyah Takmiliyyah",
+  "description": "Aplikasi Raport Digital Madrasah Diniyyah Takmiliyyah (MDT. Ula & Wustho Darul Hikmah) untuk pengelolaan santri, penilaian guru lintas marhalah, template Excel, cetak raport, dan sinkronisasi Google Spreadsheet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,1465 @@
+/**
+ * RADIG-MADITA Backend — Google Apps Script Web App
+ * Tata letak sheet berurutan logis, kolom terformat teks untuk NIK/NISN,
+ * header hijau-emas, dan data contoh otomatis saat setup awal.
+ */
+
+var SHEET_ORDER = [
+  'Pengaturan',
+  'Mapel',
+  'Siswa',
+  'Users',
+  'Penugasan',
+  'Nilai',
+  'Catatan',
+];
+
+var SHEET_DEFS = {
+  Pengaturan: {
+    color: '#b45309',
+    headers: ['Key', 'Value'],
+    widths: [200, 520],
+    textCols: [1, 2],
+  },
+  Mapel: {
+    color: '#15803d',
+    headers: ['Kode_Mapel', 'Nama_Mapel', 'Jenjang', 'KKM', 'Urutan'],
+    widths: [130, 240, 110, 80, 80],
+    textCols: [1],
+  },
+  Siswa: {
+    color: '#166534',
+    headers: [
+      'NISN',
+      'Nama_Siswa',
+      'Jenis_Kelamin',
+      'Tempat_Lahir',
+      'Tanggal_Lahir',
+      'Jenjang',
+      'Kelas',
+      'Nama_Ortu',
+      'Alamat',
+      'Tahun_Ajaran',
+      'Semester',
+    ],
+    widths: [140, 210, 110, 130, 140, 95, 75, 180, 240, 120, 100],
+    textCols: [1, 7],
+  },
+  Users: {
+    color: '#0f766e',
+    headers: ['ID_User', 'Nama_Lengkap', 'Password', 'Role', 'Jenjang', 'Kelas_Binaan'],
+    widths: [160, 220, 140, 130, 100, 115],
+    textCols: [1, 3, 6],
+  },
+  Penugasan: {
+    color: '#0d9488',
+    headers: ['ID_Guru', 'Jenjang', 'Kelas', 'Kode_Mapel'],
+    widths: [160, 110, 90, 150],
+    textCols: [1, 3, 4],
+  },
+  Nilai: {
+    color: '#047857',
+    headers: [
+      'Tahun_Ajaran',
+      'Semester',
+      'Jenjang',
+      'Kelas',
+      'Kode_Mapel',
+      'Nama_Mapel',
+      'KKM',
+      'NISN',
+      'Nama_Siswa',
+      'Nilai_Formatif',
+      'Nilai_Sumatif',
+      'Nilai_Akhir',
+      'Predikat',
+      'Deskripsi_Capaian',
+    ],
+    widths: [115, 95, 90, 75, 120, 190, 70, 140, 200, 115, 115, 105, 85, 320],
+    textCols: [4, 5, 8],
+  },
+  Catatan: {
+    color: '#115e59',
+    headers: [
+      'Tahun_Ajaran',
+      'Semester',
+      'Jenjang',
+      'Kelas',
+      'NISN',
+      'Nama_Siswa',
+      'Sakit',
+      'Izin',
+      'Alpha',
+      'Catatan_Wali',
+      'Status_Final',
+    ],
+    widths: [115, 95, 90, 75, 140, 200, 70, 70, 70, 320, 110],
+    textCols: [4, 5],
+  },
+};
+
+function setupDatabase() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // 1. Pastikan semua sheet ada & terformat rapi
+  SHEET_ORDER.forEach(function (name) {
+    ensureSheet_(ss, name);
+  });
+
+  // 2. Urutkan posisi tab sheet dari kiri ke kanan sesuai alur kerja
+  SHEET_ORDER.forEach(function (name, idx) {
+    var sh = ss.getSheetByName(name);
+    if (sh) {
+      ss.setActiveSheet(sh);
+      ss.moveActiveSheet(idx + 1);
+    }
+  });
+
+  // 3. Hapus Sheet1 bawaan jika masih kosong melompong
+  var sheet1 = ss.getSheetByName('Sheet1');
+  if (sheet1 && sheet1.getLastRow() === 0 && ss.getSheets().length > SHEET_ORDER.length) {
+    ss.deleteSheet(sheet1);
+  }
+
+  // 4. Isi data contoh awal HANYA jika masing-masing sheet masih kosong (baris <= 1)
+  var setSheet = ss.getSheetByName('Pengaturan');
+  if (setSheet.getLastRow() <= 1) {
+    var defaultIdentitas = {
+      Ula: {
+        yayasan: 'YAYASAN DARUL HIKMAH',
+        judulRaport: 'NILAI HASIL BELAJAR SANTRI',
+        namaMadrasah: 'MDT. ULA DARUL HIKMAH',
+        desaKecamatan: 'BELUK KENEK AMBUNTEN',
+        alamat: 'Jl. Gunung Pocok, Desa Beluk Kenek, Kec. Ambunten, Kab. Sumenep Jawa Timur 69455',
+        tempat: 'Beluk Kenek',
+        tanggalRaport: '',
+        judulOrtu: 'Orang Tua/Wali,',
+        judulWaliKelas: 'Wali Kelas,',
+        kataPengesah: 'Mengetahui/Mengesahkan,',
+        jabatanKepala: 'Kepala Madrasah,',
+        labelNip: 'NIP/NUPTK',
+        namaKepala: '',
+        nipKepala: '',
+      },
+      Wustho: {
+        yayasan: 'YAYASAN DARUL HIKMAH',
+        judulRaport: 'NILAI HASIL BELAJAR SANTRI',
+        namaMadrasah: 'MDT. WUSTHO DARUL HIKMAH',
+        desaKecamatan: 'BELUK KENEK AMBUNTEN',
+        alamat: 'Jl. Gunung Pocok, Desa Beluk Kenek, Kec. Ambunten, Kab. Sumenep Jawa Timur 69455',
+        tempat: 'Beluk Kenek',
+        tanggalRaport: '',
+        judulOrtu: 'Orang Tua/Wali,',
+        judulWaliKelas: 'Wali Kelas,',
+        kataPengesah: 'Mengetahui/Mengesahkan,',
+        jabatanKepala: 'Kepala Madrasah,',
+        labelNip: 'NIP/NUPTK',
+        namaKepala: '',
+        nipKepala: '',
+      },
+    };
+    setSheet.getRange(2, 1, 6, 2).setValues([
+      ['Tahun_Ajaran', '2025/2026'],
+      ['Semester', 'Ganjil'],
+      ['Logo_Beranda', ''],
+      ['Logo_Ula', ''],
+      ['Logo_Wustho', ''],
+      ['Identitas_Jenjang', JSON.stringify(defaultIdentitas)],
+    ]);
+  }
+
+  var mapelSheet = ss.getSheetByName('Mapel');
+  if (mapelSheet.getLastRow() <= 1) {
+    mapelSheet.getRange(2, 1, 6, 5).setValues([
+      ['FIQ-ULA', 'Fiqih Ibadah', 'Ula', 75, 1],
+      ['AQI-ULA', 'Aqidah Akhlak', 'Ula', 75, 2],
+      ['BAR-ULA', 'Bahasa Arab', 'Ula', 70, 3],
+      ['FIQ-WUS', 'Fiqih', 'Wustho', 75, 1],
+      ['NAH-WUS', 'Nahwu', 'Wustho', 75, 2],
+      ['BAR-WUS', 'Bahasa Arab', 'Wustho', 70, 3],
+    ]);
+  }
+
+  var siswaSheet = ss.getSheetByName('Siswa');
+  if (siswaSheet.getLastRow() <= 1) {
+    siswaSheet.getRange(2, 1, 2, 11).setValues([
+      [
+        '20250001',
+        'Ahmad Santri Contoh',
+        'L',
+        'Sumenep',
+        '12 Mei 2015',
+        'Ula',
+        '1',
+        'H. Abdullah',
+        'Desa Beluk Kenek, Ambunten',
+        '2025/2026',
+        'Ganjil',
+      ],
+      [
+        '20250002',
+        'Fatimah Santri Contoh',
+        'P',
+        'Sumenep',
+        '04 Agustus 2012',
+        'Wustho',
+        '1',
+        'Hj. Aminah',
+        'Desa Beluk Kenek, Ambunten',
+        '2025/2026',
+        'Ganjil',
+      ],
+    ]);
+  }
+
+  var userSheet = ss.getSheetByName('Users');
+  if (userSheet.getLastRow() <= 1) {
+    userSheet.getRange(2, 1, 5, 6).setValues([
+      ['1234567890', 'Operator Madrasah', 'admin123', 'Operator', '', ''],
+      ['3529000001', 'Ust. Ahmad Fauzan, S.Pd.I', 'guru123', 'Guru Mapel', '', ''],
+      ['3529000001', 'Ust. Ahmad Fauzan, S.Pd.I', 'wali123', 'Wali Kelas', 'Ula', '1'],
+      ['20250001', 'Ahmad Santri Contoh', '20250001', 'Santri', 'Ula', '1'],
+      ['20250002', 'Fatimah Santri Contoh', '20250002', 'Santri', 'Wustho', '1'],
+    ]);
+  }
+
+  var penugasanSheet = ss.getSheetByName('Penugasan');
+  if (penugasanSheet.getLastRow() <= 1) {
+    penugasanSheet.getRange(2, 1, 3, 4).setValues([
+      ['3529000001', 'Ula', '1', 'FIQ-ULA'],
+      ['3529000001', 'Ula', '1', 'AQI-ULA'],
+      ['3529000001', 'Wustho', '1', 'FIQ-WUS'],
+    ]);
+  }
+
+  var nilaiSheet = ss.getSheetByName('Nilai');
+  if (nilaiSheet.getLastRow() <= 1) {
+    nilaiSheet.getRange(2, 1, 1, 14).setValues([
+      [
+        '2025/2026',
+        'Ganjil',
+        'Ula',
+        '1',
+        'FIQ-ULA',
+        'Fiqih Ibadah',
+        75,
+        '20250001',
+        'Ahmad Santri Contoh',
+        85,
+        88,
+        87,
+        'B',
+        'Baik dalam memahami dan menerapkan materi mata pelajaran Fiqih Ibadah.',
+      ],
+    ]);
+  }
+
+  var catatanSheet = ss.getSheetByName('Catatan');
+  if (catatanSheet.getLastRow() <= 1) {
+    catatanSheet.getRange(2, 1, 1, 11).setValues([
+      [
+        '2025/2026',
+        'Ganjil',
+        'Ula',
+        '1',
+        '20250001',
+        'Ahmad Santri Contoh',
+        0,
+        0,
+        0,
+        'Terus tingkatkan semangat belajar, kedisiplinan, dan akhlakul karimah.',
+        'DRAFT',
+      ],
+    ]);
+  }
+
+  ss.setActiveSheet(ss.getSheetByName('Pengaturan'));
+  return 'Setup Spreadsheet RADIG-MADITA selesai & rapi.';
+}
+
+function ensureSheet_(ss, name) {
+  var def = SHEET_DEFS[name];
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  sheet.setTabColor(def.color);
+
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(def.headers);
+  }
+
+  // Rapikan gaya Baris 1 (Header)
+  var headerRange = sheet.getRange(1, 1, 1, def.headers.length);
+  headerRange
+    .setBackground('#14532d')
+    .setFontColor('#fef3c7')
+    .setFontWeight('bold')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  sheet.setRowHeight(1, 30);
+  sheet.setFrozenRows(1);
+
+  // Atur lebar kolom agar rapi dan mudah dibaca
+  def.widths.forEach(function (w, idx) {
+    sheet.setColumnWidth(idx + 1, w);
+  });
+
+  // Format kolom ID/NIK/NISN/Password sebagai teks agar nol di depan tidak hilang
+  def.textCols.forEach(function (colNum) {
+    sheet.getRange(2, colNum, 499, 1).setNumberFormat('@');
+  });
+
+  return sheet;
+}
+
+function getSheet_(name) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  return ensureSheet_(ss, name);
+}
+
+function doGet() {
+  return jsonOut_({
+    status: 'success',
+    message: 'RADIG-MADITA Google Apps Script Web App Aktif',
+  });
+}
+
+function doPost(e) {
+  try {
+    var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    var body = JSON.parse(raw);
+    var fn = body.fn;
+    var args = Array.isArray(body.args) ? body.args : [];
+
+    var handlers = {
+      loginUser: loginUser,
+      getDashboardStats: getDashboardStats,
+      getSiswa: getSiswa,
+      saveSiswa: saveSiswa,
+      deleteSiswa: deleteSiswa,
+      importSiswaBatch: importSiswaBatch,
+      getMapel: getMapel,
+      saveMapel: saveMapel,
+      deleteMapel: deleteMapel,
+      getUsers: getUsers,
+      saveUser: saveUser,
+      deleteUser: deleteUser,
+      getPenugasan: getPenugasan,
+      savePenugasan: savePenugasan,
+      getNilaiByKelasMapel: getNilaiByKelasMapel,
+      saveNilaiBatch: saveNilaiBatch,
+      getMonitoringWaliKelas: getMonitoringWaliKelas,
+      saveCatatanDanFinalisasi: saveCatatanDanFinalisasi,
+      getRekapDanPeringkat: getRekapDanPeringkat,
+      getRaportDetail: getRaportDetail,
+      getPengaturanSekolah: getPengaturanSekolah,
+      savePengaturanSekolah: savePengaturanSekolah,
+    };
+
+    if (!handlers[fn]) {
+      return jsonOut_({ status: 'error', message: 'Fungsi API tidak dikenal: ' + fn });
+    }
+
+    var result = handlers[fn].apply(null, args);
+    return jsonOut_(result);
+  } catch (err) {
+    return jsonOut_({
+      status: 'error',
+      message: err && err.message ? err.message : String(err),
+    });
+  }
+}
+
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON
+  );
+}
+
+function readObjects_(sheetName) {
+  var sheet = getSheet_(sheetName);
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow <= 1 || lastCol === 0) return [];
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  var headers = values[0].map(function (h) {
+    return String(h).trim();
+  });
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var obj = { _rowIndex: r + 1 };
+    var hasAny = false;
+    for (var c = 0; c < headers.length; c++) {
+      var val = values[r][c];
+      if (val !== '' && val !== null && val !== undefined) hasAny = true;
+      obj[headers[c]] = val;
+    }
+    if (hasAny) rows.push(obj);
+  }
+  return rows;
+}
+
+function str_(v) {
+  return v === null || v === undefined ? '' : String(v).trim();
+}
+
+function norm_(v) {
+  return str_(v).toLowerCase();
+}
+
+function requireAuth_(user) {
+  if (!user || !str_(user.token)) {
+    throw new Error('Sesi berakhir. Silakan masuk kembali.');
+  }
+  var cache = CacheService.getScriptCache();
+  var cached = cache.get('radig_tok_' + str_(user.token));
+  if (!cached) {
+    throw new Error('Sesi berakhir. Silakan masuk kembali.');
+  }
+  return JSON.parse(cached);
+}
+
+function withLock_(cb) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    return cb();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ==================== PENGATURAN ====================
+
+function readSettingsObj_() {
+  var rows = readObjects_('Pengaturan');
+  var settings = {
+    Tahun_Ajaran: '2025/2026',
+    Semester: 'Ganjil',
+    Logo_Beranda: '',
+    Logo_Ula: '',
+    Logo_Wustho: '',
+    Identitas_Jenjang: '{}',
+  };
+  rows.forEach(function (r) {
+    var k = str_(r.Key);
+    if (k) settings[k] = r.Value === undefined || r.Value === null ? '' : String(r.Value);
+  });
+  return settings;
+}
+
+function getPengaturanSekolah() {
+  return { status: 'success', settings: readSettingsObj_() };
+}
+
+function savePengaturanSekolah(user, payload) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var sheet = getSheet_('Pengaturan');
+    var existing = readObjects_('Pengaturan');
+    var keyRowMap = {};
+    existing.forEach(function (r) {
+      if (str_(r.Key)) keyRowMap[str_(r.Key)] = r._rowIndex;
+    });
+
+    Object.keys(payload || {}).forEach(function (k) {
+      var val = payload[k] === undefined || payload[k] === null ? '' : String(payload[k]);
+      if (keyRowMap[k]) {
+        sheet.getRange(keyRowMap[k], 2).setValue(val);
+      } else {
+        sheet.appendRow([k, val]);
+      }
+    });
+    return { status: 'success', message: 'Identitas dan pengaturan madrasah berhasil disimpan.' };
+  });
+}
+
+// ==================== LOGIN & USERS ====================
+
+function loginUser(payload) {
+  var userSheet = getSheet_('Users');
+  if (userSheet.getLastRow() <= 1) {
+    setupDatabase();
+  }
+
+  var idUser = str_(payload && payload.idUser);
+  var password = String(payload && payload.password !== undefined ? payload.password : '');
+  var expectedRole = str_(payload && payload.expectedRole);
+
+  if (!idUser || !password) {
+    return { status: 'error', message: 'ID Pengguna dan Kata Sandi wajib diisi.' };
+  }
+
+  var users = readObjects_('Users');
+  var matched = null;
+  var sameIdDifferentRole = false;
+
+  for (var i = 0; i < users.length; i++) {
+    var u = users[i];
+    if (str_(u.ID_User) === idUser) {
+      if (!expectedRole || norm_(u.Role) === norm_(expectedRole)) {
+        if (String(u.Password) === password) {
+          matched = u;
+          break;
+        }
+      } else {
+        sameIdDifferentRole = true;
+      }
+    }
+  }
+
+  if (!matched) {
+    if (sameIdDifferentRole) {
+      return {
+        status: 'error',
+        message:
+          'ID terdaftar, namun jabatan "' +
+          expectedRole +
+          '" tidak cocok atau kata sandi jabatan salah.',
+      };
+    }
+    return { status: 'error', message: 'ID Pengguna atau Kata Sandi salah.' };
+  }
+
+  var token = Utilities.getUuid();
+  var sessionInfo = {
+    idUser: str_(matched.ID_User),
+    role: str_(matched.Role),
+    jenjang: str_(matched.Jenjang),
+    kelasBinaan: str_(matched.Kelas_Binaan),
+  };
+  CacheService.getScriptCache().put('radig_tok_' + token, JSON.stringify(sessionInfo), 21600);
+
+  return {
+    status: 'success',
+    user: {
+      token: token,
+      idUser: str_(matched.ID_User),
+      namaLengkap: str_(matched.Nama_Lengkap),
+      role: str_(matched.Role),
+      jenjang: str_(matched.Jenjang),
+      kelasBinaan: str_(matched.Kelas_Binaan),
+      penugasan: getPenugasanRows_(str_(matched.ID_User)),
+    },
+    settings: readSettingsObj_(),
+  };
+}
+
+function getDashboardStats(user) {
+  requireAuth_(user);
+  var siswa = readObjects_('Siswa');
+  var mapel = readObjects_('Mapel');
+  var users = readObjects_('Users');
+  var guruIds = {};
+  users.forEach(function (u) {
+    if (norm_(u.Role) !== 'santri' && str_(u.ID_User)) {
+      guruIds[str_(u.ID_User)] = true;
+    }
+  });
+  return {
+    status: 'success',
+    stats: {
+      totalSiswa: siswa.length,
+      totalMapel: mapel.length,
+      totalUsers: users.length,
+      totalGuru: Object.keys(guruIds).length,
+    },
+  };
+}
+
+function getUsers(user) {
+  requireAuth_(user);
+  var rows = readObjects_('Users').map(function (u) {
+    return {
+      idUser: str_(u.ID_User),
+      namaLengkap: str_(u.Nama_Lengkap),
+      password: String(u.Password || ''),
+      role: str_(u.Role),
+      jenjang: str_(u.Jenjang),
+      kelasBinaan: str_(u.Kelas_Binaan),
+    };
+  });
+  return { status: 'success', data: rows };
+}
+
+function saveUser(user, u, isEdit) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var idUser = str_(u && (u.idUser || u.ID_User));
+    var nama = str_(u && (u.namaLengkap || u.Nama_Lengkap));
+    var role = str_(u && (u.role || u.Role));
+    var password = u && u.password !== undefined ? String(u.password) : '';
+    var jenjang = str_(u && (u.jenjang || u.Jenjang));
+    var kelas = str_(u && (u.kelasBinaan || u.Kelas_Binaan));
+
+    if (!idUser || !nama || !role) {
+      return { status: 'error', message: 'ID Pengguna, Nama Lengkap, dan Jabatan wajib diisi.' };
+    }
+    if (!/^\d+$/.test(idUser)) {
+      return { status: 'error', message: 'ID Pengguna harus berupa angka saja (seperti NIK/NISN).' };
+    }
+
+    var sheet = getSheet_('Users');
+    var rows = readObjects_('Users');
+    var targetRow = null;
+
+    for (var i = 0; i < rows.length; i++) {
+      if (str_(rows[i].ID_User) === idUser && norm_(rows[i].Role) === norm_(role)) {
+        targetRow = rows[i];
+        break;
+      }
+    }
+
+    if (isEdit && targetRow) {
+      var finalPass = password !== '' ? password : String(targetRow.Password || '');
+      var range = sheet.getRange(targetRow._rowIndex, 1, 1, 6);
+      range.setNumberFormat('@');
+      range.setValues([[idUser, nama, finalPass, role, jenjang, kelas]]);
+      return { status: 'success', message: 'Akun ' + nama + ' (' + role + ') berhasil diperbarui.' };
+    }
+
+    if (!isEdit && targetRow) {
+      return {
+        status: 'error',
+        message: 'ID ' + idUser + ' untuk jabatan ' + role + ' sudah terdaftar.',
+      };
+    }
+
+    if (!password) {
+      return { status: 'error', message: 'Kata sandi wajib diisi untuk akun baru.' };
+    }
+
+    sheet.appendRow([idUser, nama, password, role, jenjang, kelas]);
+    sheet.getRange(sheet.getLastRow(), 1, 1, 6).setNumberFormat('@');
+    return { status: 'success', message: 'Akun ' + nama + ' (' + role + ') berhasil ditambahkan.' };
+  });
+}
+
+function deleteUser(user, id) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var targetId = str_(id);
+    var sheet = getSheet_('Users');
+    var rows = readObjects_('Users');
+    var deleted = 0;
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (str_(rows[i].ID_User) === targetId) {
+        sheet.deleteRow(rows[i]._rowIndex);
+        deleted++;
+      }
+    }
+    if (deleted === 0) return { status: 'error', message: 'Akun tidak ditemukan.' };
+    return { status: 'success', message: 'Akun berhasil dihapus.' };
+  });
+}
+
+// ==================== SANTRI ====================
+
+function getSiswa(user, filter) {
+  requireAuth_(user);
+  var jenjang = str_(filter && filter.jenjang);
+  var kelas = str_(filter && filter.kelas);
+  var rows = readObjects_('Siswa').filter(function (s) {
+    if (jenjang && norm_(s.Jenjang) !== norm_(jenjang)) return false;
+    if (kelas && str_(s.Kelas) !== kelas) return false;
+    return true;
+  });
+  return { status: 'success', data: rows };
+}
+
+function saveSiswa(user, siswa, isEdit) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var settings = readSettingsObj_();
+    var nisn = str_(siswa.NISN);
+    var nama = str_(siswa.Nama_Siswa);
+    if (!nisn || !nama) {
+      return { status: 'error', message: 'NISN dan Nama Santri wajib diisi.' };
+    }
+
+    var rowVals = [
+      nisn,
+      nama,
+      str_(siswa.Jenis_Kelamin || 'L'),
+      str_(siswa.Tempat_Lahir),
+      str_(siswa.Tanggal_Lahir),
+      str_(siswa.Jenjang || 'Ula'),
+      str_(siswa.Kelas || '1'),
+      str_(siswa.Nama_Ortu),
+      str_(siswa.Alamat),
+      str_(siswa.Tahun_Ajaran || settings.Tahun_Ajaran || '2025/2026'),
+      str_(siswa.Semester || settings.Semester || 'Ganjil'),
+    ];
+
+    var sheet = getSheet_('Siswa');
+    var rows = readObjects_('Siswa');
+    var found = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (str_(rows[i].NISN) === nisn) {
+        found = rows[i];
+        break;
+      }
+    }
+
+    if (isEdit && found) {
+      sheet.getRange(found._rowIndex, 1, 1, 11).setValues([rowVals]);
+      sheet.getRange(found._rowIndex, 1).setNumberFormat('@');
+      return { status: 'success', message: 'Data santri ' + nama + ' berhasil diperbarui.' };
+    }
+
+    if (!isEdit && found) {
+      return { status: 'error', message: 'Santri dengan NISN ' + nisn + ' sudah ada.' };
+    }
+
+    sheet.appendRow(rowVals);
+    sheet.getRange(sheet.getLastRow(), 1).setNumberFormat('@');
+    return { status: 'success', message: 'Data santri ' + nama + ' berhasil disimpan.' };
+  });
+}
+
+function deleteSiswa(user, nisn, ta, sem) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var targetNisn = str_(nisn);
+    var sheet = getSheet_('Siswa');
+    var rows = readObjects_('Siswa');
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var r = rows[i];
+      var matchNisn = str_(r.NISN) === targetNisn;
+      var matchTa = !str_(ta) || str_(r.Tahun_Ajaran) === str_(ta);
+      var matchSem = !str_(sem) || norm_(r.Semester) === norm_(sem);
+      if (matchNisn && matchTa && matchSem) {
+        sheet.deleteRow(r._rowIndex);
+        return { status: 'success', message: 'Data santri berhasil dihapus.' };
+      }
+    }
+    return { status: 'error', message: 'Data santri tidak ditemukan.' };
+  });
+}
+
+function importSiswaBatch(user, rows, autoCreateAccounts) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var settings = readSettingsObj_();
+    var sheet = getSheet_('Siswa');
+    var existingSiswa = readObjects_('Siswa');
+    var siswaByNisn = {};
+    existingSiswa.forEach(function (s) {
+      siswaByNisn[str_(s.NISN)] = s._rowIndex;
+    });
+
+    var userSheet = getSheet_('Users');
+    var existingUsers = readObjects_('Users');
+    var santriAccMap = {};
+    existingUsers.forEach(function (u) {
+      if (norm_(u.Role) === 'santri') {
+        santriAccMap[str_(u.ID_User)] = true;
+      }
+    });
+
+    var count = 0;
+    (rows || []).forEach(function (item) {
+      var nisn = str_(item.NISN);
+      var nama = str_(item.Nama_Siswa);
+      if (!nisn || !nama) return;
+
+      var jen = str_(item.Jenjang || 'Ula');
+      var kls = str_(item.Kelas || '1');
+      var rowVals = [
+        nisn,
+        nama,
+        str_(item.Jenis_Kelamin || 'L'),
+        str_(item.Tempat_Lahir),
+        str_(item.Tanggal_Lahir),
+        jen,
+        kls,
+        str_(item.Nama_Ortu),
+        str_(item.Alamat),
+        str_(item.Tahun_Ajaran || settings.Tahun_Ajaran || '2025/2026'),
+        str_(item.Semester || settings.Semester || 'Ganjil'),
+      ];
+
+      if (siswaByNisn[nisn]) {
+        sheet.getRange(siswaByNisn[nisn], 1, 1, 11).setValues([rowVals]);
+        sheet.getRange(siswaByNisn[nisn], 1).setNumberFormat('@');
+      } else {
+        sheet.appendRow(rowVals);
+        var newIdx = sheet.getLastRow();
+        sheet.getRange(newIdx, 1).setNumberFormat('@');
+        siswaByNisn[nisn] = newIdx;
+      }
+
+      if (autoCreateAccounts && !santriAccMap[nisn]) {
+        userSheet.appendRow([nisn, nama, nisn, 'Santri', jen, kls]);
+        userSheet.getRange(userSheet.getLastRow(), 1, 1, 6).setNumberFormat('@');
+        santriAccMap[nisn] = true;
+      }
+      count++;
+    });
+
+    return { status: 'success', message: 'Berhasil mengimpor ' + count + ' data santri.' };
+  });
+}
+
+// ==================== MAPEL ====================
+
+function getMapel(user, jenjang) {
+  requireAuth_(user);
+  var jen = str_(jenjang);
+  var rows = readObjects_('Mapel')
+    .filter(function (m) {
+      return !jen || norm_(m.Jenjang) === norm_(jen);
+    })
+    .sort(function (a, b) {
+      return (Number(a.Urutan) || 999) - (Number(b.Urutan) || 999);
+    });
+  return { status: 'success', data: rows };
+}
+
+function saveMapel(user, mapel, isEdit) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var kode = str_(mapel.Kode_Mapel);
+    var nama = str_(mapel.Nama_Mapel);
+    if (!kode || !nama) {
+      return { status: 'error', message: 'Kode Mapel dan Nama Mata Pelajaran wajib diisi.' };
+    }
+    var rowVals = [
+      kode,
+      nama,
+      str_(mapel.Jenjang || 'Ula'),
+      Number(mapel.KKM) || 70,
+      Number(mapel.Urutan) || 1,
+    ];
+    var sheet = getSheet_('Mapel');
+    var rows = readObjects_('Mapel');
+    var found = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (str_(rows[i].Kode_Mapel) === kode) {
+        found = rows[i];
+        break;
+      }
+    }
+
+    if (isEdit && found) {
+      sheet.getRange(found._rowIndex, 1, 1, 5).setValues([rowVals]);
+      return { status: 'success', message: 'Mata pelajaran ' + nama + ' berhasil diperbarui.' };
+    }
+    if (!isEdit && found) {
+      return { status: 'error', message: 'Kode Mapel ' + kode + ' sudah ada.' };
+    }
+
+    sheet.appendRow(rowVals);
+    return { status: 'success', message: 'Mata pelajaran ' + nama + ' berhasil disimpan.' };
+  });
+}
+
+function deleteMapel(user, kode) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var target = str_(kode);
+    var sheet = getSheet_('Mapel');
+    var rows = readObjects_('Mapel');
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (str_(rows[i].Kode_Mapel) === target) {
+        sheet.deleteRow(rows[i]._rowIndex);
+        return { status: 'success', message: 'Mata pelajaran berhasil dihapus.' };
+      }
+    }
+    return { status: 'error', message: 'Mata pelajaran tidak ditemukan.' };
+  });
+}
+
+// ==================== PENUGASAN GURU ====================
+
+function getPenugasanRows_(idGuru) {
+  var target = str_(idGuru);
+  return readObjects_('Penugasan')
+    .filter(function (p) {
+      return str_(p.ID_Guru) === target;
+    })
+    .map(function (p) {
+      return {
+        jenjang: str_(p.Jenjang),
+        kelas: str_(p.Kelas),
+        kodeMapel: str_(p.Kode_Mapel),
+      };
+    });
+}
+
+function getPenugasan(user, idGuru) {
+  requireAuth_(user);
+  return { status: 'success', data: getPenugasanRows_(idGuru) };
+}
+
+function savePenugasan(user, idGuru, list) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var target = str_(idGuru);
+    var sheet = getSheet_('Penugasan');
+    var rows = readObjects_('Penugasan');
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (str_(rows[i].ID_Guru) === target) {
+        sheet.deleteRow(rows[i]._rowIndex);
+      }
+    }
+    (list || []).forEach(function (item) {
+      if (str_(item.jenjang) && str_(item.kelas) && str_(item.kodeMapel)) {
+        sheet.appendRow([target, str_(item.jenjang), str_(item.kelas), str_(item.kodeMapel)]);
+        sheet.getRange(sheet.getLastRow(), 1, 1, 4).setNumberFormat('@');
+      }
+    });
+    return { status: 'success', message: 'Penugasan mengajar guru berhasil disimpan.' };
+  });
+}
+
+// ==================== NILAI ====================
+
+function hitungPredikat_(nilai, kkm) {
+  if (nilai === '' || isNaN(Number(nilai))) return '-';
+  var n = Number(nilai);
+  if (n >= 90) return 'A';
+  if (n >= 80) return 'B';
+  if (n >= (Number(kkm) || 70)) return 'C';
+  return 'D';
+}
+
+function hitungDeskripsi_(nilai, namaMapel, kkm) {
+  if (nilai === '' || isNaN(Number(nilai))) return '-';
+  var n = Number(nilai);
+  if (n >= 90) return 'Sangat baik dan menguasai seluruh kompetensi mata pelajaran ' + namaMapel + '.';
+  if (n >= 80) return 'Baik dalam memahami dan menerapkan materi mata pelajaran ' + namaMapel + '.';
+  if (n >= (Number(kkm) || 70)) {
+    return 'Cukup baik dan telah mencapai ketuntasan pada mata pelajaran ' + namaMapel + '.';
+  }
+  return 'Perlu bimbingan lebih lanjut dalam memahami materi mata pelajaran ' + namaMapel + '.';
+}
+
+function getNilaiByKelasMapel(user, params) {
+  requireAuth_(user);
+  var settings = readSettingsObj_();
+  var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+  var sem = str_(settings.Semester || 'Ganjil');
+  var jenjang = str_(params.jenjang);
+  var kelas = str_(params.kelas);
+  var kodeMapel = str_(params.kodeMapel);
+
+  var siswaList = readObjects_('Siswa').filter(function (s) {
+    return norm_(s.Jenjang) === norm_(jenjang) && str_(s.Kelas) === kelas;
+  });
+
+  var nilaiRows = readObjects_('Nilai').filter(function (n) {
+    return (
+      str_(n.Tahun_Ajaran) === ta &&
+      norm_(n.Semester) === norm_(sem) &&
+      norm_(n.Jenjang) === norm_(jenjang) &&
+      str_(n.Kelas) === kelas &&
+      str_(n.Kode_Mapel) === kodeMapel
+    );
+  });
+
+  var nilaiByNisn = {};
+  nilaiRows.forEach(function (n) {
+    nilaiByNisn[str_(n.NISN)] = n;
+  });
+
+  var data = siswaList.map(function (s) {
+    var nisn = str_(s.NISN);
+    var rec = nilaiByNisn[nisn] || {};
+    return {
+      NISN: nisn,
+      Nama_Siswa: str_(s.Nama_Siswa),
+      Nilai_Formatif: rec.Nilai_Formatif !== undefined ? rec.Nilai_Formatif : '',
+      Nilai_Sumatif: rec.Nilai_Sumatif !== undefined ? rec.Nilai_Sumatif : '',
+      Nilai_Akhir: rec.Nilai_Akhir !== undefined ? rec.Nilai_Akhir : '',
+      Predikat: rec.Predikat || '',
+      Deskripsi_Capaian: rec.Deskripsi_Capaian || '',
+    };
+  });
+
+  return { status: 'success', data: data };
+}
+
+function saveNilaiBatch(user, payload) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var settings = readSettingsObj_();
+    var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+    var sem = str_(settings.Semester || 'Ganjil');
+    var jenjang = str_(payload.jenjang);
+    var kelas = str_(payload.kelas);
+    var kodeMapel = str_(payload.kodeMapel);
+    var namaMapel = str_(payload.namaMapel || kodeMapel);
+    var kkm = Number(payload.kkm) || 70;
+    var items = payload.items || [];
+
+    var sheet = getSheet_('Nilai');
+    var existing = readObjects_('Nilai');
+    var rowMap = {};
+    existing.forEach(function (r) {
+      if (
+        str_(r.Tahun_Ajaran) === ta &&
+        norm_(r.Semester) === norm_(sem) &&
+        norm_(r.Jenjang) === norm_(jenjang) &&
+        str_(r.Kelas) === kelas &&
+        str_(r.Kode_Mapel) === kodeMapel
+      ) {
+        rowMap[str_(r.NISN)] = r._rowIndex;
+      }
+    });
+
+    items.forEach(function (item) {
+      var nisn = str_(item.NISN);
+      if (!nisn) return;
+      var fRaw = item.Nilai_Formatif;
+      var sRaw = item.Nilai_Sumatif;
+      var hasF = fRaw !== '' && fRaw !== null && fRaw !== undefined && !isNaN(Number(fRaw));
+      var hasS = sRaw !== '' && sRaw !== null && sRaw !== undefined && !isNaN(Number(sRaw));
+
+      var nilaiAkhir = '';
+      if (hasF && hasS) nilaiAkhir = Math.round((Number(fRaw) + Number(sRaw)) / 2);
+      else if (hasF) nilaiAkhir = Math.round(Number(fRaw));
+      else if (hasS) nilaiAkhir = Math.round(Number(sRaw));
+
+      var predikat = nilaiAkhir !== '' ? hitungPredikat_(nilaiAkhir, kkm) : '';
+      var deskripsi = nilaiAkhir !== '' ? hitungDeskripsi_(nilaiAkhir, namaMapel, kkm) : '';
+
+      var rowVals = [
+        ta,
+        sem,
+        jenjang,
+        kelas,
+        kodeMapel,
+        namaMapel,
+        kkm,
+        nisn,
+        str_(item.Nama_Siswa),
+        hasF ? Number(fRaw) : '',
+        hasS ? Number(sRaw) : '',
+        nilaiAkhir,
+        predikat,
+        deskripsi,
+      ];
+
+      if (rowMap[nisn]) {
+        sheet.getRange(rowMap[nisn], 1, 1, 14).setValues([rowVals]);
+        sheet.getRange(rowMap[nisn], 8).setNumberFormat('@');
+      } else {
+        sheet.appendRow(rowVals);
+        sheet.getRange(sheet.getLastRow(), 8).setNumberFormat('@');
+      }
+    });
+
+    return {
+      status: 'success',
+      message: 'Nilai mata pelajaran ' + namaMapel + ' berhasil disimpan ke Spreadsheet.',
+    };
+  });
+}
+
+// ==================== WALI KELAS & PERINGKAT ====================
+
+function getMonitoringWaliKelas(user, params) {
+  requireAuth_(user);
+  var settings = readSettingsObj_();
+  var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+  var sem = str_(settings.Semester || 'Ganjil');
+  var jenjang = str_(params.jenjang);
+  var kelas = str_(params.kelas);
+
+  var siswaList = readObjects_('Siswa').filter(function (s) {
+    return norm_(s.Jenjang) === norm_(jenjang) && str_(s.Kelas) === kelas;
+  });
+  var mapelList = readObjects_('Mapel')
+    .filter(function (m) {
+      return norm_(m.Jenjang) === norm_(jenjang);
+    })
+    .sort(function (a, b) {
+      return (Number(a.Urutan) || 999) - (Number(b.Urutan) || 999);
+    });
+
+  var nilaiRows = readObjects_('Nilai').filter(function (n) {
+    return (
+      str_(n.Tahun_Ajaran) === ta &&
+      norm_(n.Semester) === norm_(sem) &&
+      norm_(n.Jenjang) === norm_(jenjang) &&
+      str_(n.Kelas) === kelas
+    );
+  });
+
+  var catatanRows = readObjects_('Catatan').filter(function (c) {
+    return (
+      str_(c.Tahun_Ajaran) === ta &&
+      norm_(c.Semester) === norm_(sem) &&
+      norm_(c.Jenjang) === norm_(jenjang) &&
+      str_(c.Kelas) === kelas
+    );
+  });
+
+  var catatanByNisn = {};
+  catatanRows.forEach(function (c) {
+    catatanByNisn[str_(c.NISN)] = c;
+  });
+
+  var mapelNames = mapelList.map(function (m) {
+    return str_(m.Nama_Mapel);
+  });
+
+  var data = siswaList.map(function (s) {
+    var nisn = str_(s.NISN);
+    var cat = catatanByNisn[nisn] || {};
+    var myScores = {};
+    var sum = 0;
+    var filled = 0;
+
+    mapelList.forEach(function (m) {
+      var kode = str_(m.Kode_Mapel);
+      var namaM = str_(m.Nama_Mapel);
+      var found = null;
+      for (var i = 0; i < nilaiRows.length; i++) {
+        if (str_(nilaiRows[i].NISN) === nisn && str_(nilaiRows[i].Kode_Mapel) === kode) {
+          found = nilaiRows[i];
+          break;
+        }
+      }
+      if (found && found.Nilai_Akhir !== '' && !isNaN(Number(found.Nilai_Akhir))) {
+        var nVal = Number(found.Nilai_Akhir);
+        myScores[namaM] = nVal;
+        sum += nVal;
+        filled++;
+      } else {
+        myScores[namaM] = '-';
+      }
+    });
+
+    return {
+      NISN: nisn,
+      Nama_Siswa: str_(s.Nama_Siswa),
+      nilai: myScores,
+      Mapel_Terisi: filled,
+      Total_Mapel: mapelList.length,
+      Rata_Rata: filled > 0 ? (sum / filled).toFixed(2) : '-',
+      Sakit: cat.Sakit !== undefined ? cat.Sakit : 0,
+      Izin: cat.Izin !== undefined ? cat.Izin : 0,
+      Alpha: cat.Alpha !== undefined ? cat.Alpha : 0,
+      Catatan_Wali: str_(cat.Catatan_Wali),
+      Status_Final: cat.Status_Final || false,
+      Status:
+        String(cat.Status_Final).toLowerCase() === 'true' ||
+        String(cat.Status_Final).toUpperCase() === 'FINAL'
+          ? 'Final'
+          : filled >= mapelList.length && mapelList.length > 0
+            ? 'Lengkap'
+            : 'Belum Lengkap',
+    };
+  });
+
+  return { status: 'success', data: data, mapels: mapelNames };
+}
+
+function saveCatatanDanFinalisasi(user, payload) {
+  requireAuth_(user);
+  return withLock_(function () {
+    var settings = readSettingsObj_();
+    var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+    var sem = str_(settings.Semester || 'Ganjil');
+    var jenjang = str_(payload.jenjang);
+    var kelas = str_(payload.kelas);
+    var lockFinal = Boolean(payload.lockFinal);
+    var items = payload.items || [];
+
+    var sheet = getSheet_('Catatan');
+    var existing = readObjects_('Catatan');
+    var rowMap = {};
+    existing.forEach(function (c) {
+      if (
+        str_(c.Tahun_Ajaran) === ta &&
+        norm_(c.Semester) === norm_(sem) &&
+        norm_(c.Jenjang) === norm_(jenjang) &&
+        str_(c.Kelas) === kelas
+      ) {
+        rowMap[str_(c.NISN)] = c._rowIndex;
+      }
+    });
+
+    items.forEach(function (it) {
+      var nisn = str_(it.NISN);
+      if (!nisn) return;
+      var rowVals = [
+        ta,
+        sem,
+        jenjang,
+        kelas,
+        nisn,
+        str_(it.Nama_Siswa),
+        Number(it.Sakit) || 0,
+        Number(it.Izin) || 0,
+        Number(it.Alpha) || 0,
+        str_(it.Catatan_Wali),
+        lockFinal ? 'FINAL' : 'DRAFT',
+      ];
+      if (rowMap[nisn]) {
+        sheet.getRange(rowMap[nisn], 1, 1, 11).setValues([rowVals]);
+        sheet.getRange(rowMap[nisn], 5).setNumberFormat('@');
+      } else {
+        sheet.appendRow(rowVals);
+        sheet.getRange(sheet.getLastRow(), 5).setNumberFormat('@');
+      }
+    });
+
+    return {
+      status: 'success',
+      message: lockFinal
+        ? 'Catatan wali dan status FINAL raport berhasil disimpan.'
+        : 'Draft absensi dan catatan wali berhasil disimpan.',
+    };
+  });
+}
+
+function computeAllRanks_(jenjang) {
+  var settings = readSettingsObj_();
+  var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+  var sem = str_(settings.Semester || 'Ganjil');
+
+  var siswaJenjang = readObjects_('Siswa').filter(function (s) {
+    return norm_(s.Jenjang) === norm_(jenjang);
+  });
+  var nilaiJenjang = readObjects_('Nilai').filter(function (n) {
+    return (
+      str_(n.Tahun_Ajaran) === ta &&
+      norm_(n.Semester) === norm_(sem) &&
+      norm_(n.Jenjang) === norm_(jenjang)
+    );
+  });
+
+  var summary = siswaJenjang.map(function (s) {
+    var nisn = str_(s.NISN);
+    var sum = 0;
+    var cnt = 0;
+    nilaiJenjang.forEach(function (n) {
+      if (str_(n.NISN) === nisn && n.Nilai_Akhir !== '' && !isNaN(Number(n.Nilai_Akhir))) {
+        sum += Number(n.Nilai_Akhir);
+        cnt++;
+      }
+    });
+    return {
+      NISN: nisn,
+      Nama_Siswa: str_(s.Nama_Siswa),
+      Kelas: str_(s.Kelas),
+      Jumlah_Nilai: sum,
+      Rata_Rata: cnt > 0 ? Number((sum / cnt).toFixed(2)) : 0,
+    };
+  });
+
+  var sortedJenjang = summary.slice().sort(function (a, b) {
+    return b.Jumlah_Nilai - a.Jumlah_Nilai || b.Rata_Rata - a.Rata_Rata;
+  });
+  var rankJenjangMap = {};
+  sortedJenjang.forEach(function (item, idx) {
+    rankJenjangMap[item.NISN] = idx + 1;
+  });
+
+  var rankKelasMap = {};
+  var kelasTotalMap = {};
+  summary.forEach(function (item) {
+    if (!kelasTotalMap[item.Kelas]) kelasTotalMap[item.Kelas] = [];
+    kelasTotalMap[item.Kelas].push(item);
+  });
+  Object.keys(kelasTotalMap).forEach(function (kls) {
+    kelasTotalMap[kls].sort(function (a, b) {
+      return b.Jumlah_Nilai - a.Jumlah_Nilai || b.Rata_Rata - a.Rata_Rata;
+    });
+    kelasTotalMap[kls].forEach(function (item, idx) {
+      rankKelasMap[item.NISN] = idx + 1;
+    });
+  });
+
+  return {
+    summary: summary,
+    rankJenjangMap: rankJenjangMap,
+    totalJenjang: summary.length,
+    rankKelasMap: rankKelasMap,
+    kelasTotalMap: kelasTotalMap,
+  };
+}
+
+function getRekapDanPeringkat(user, params) {
+  requireAuth_(user);
+  var jenjang = str_(params.jenjang);
+  var kelas = str_(params.kelas);
+  var ranks = computeAllRanks_(jenjang);
+
+  var data = ranks.summary
+    .filter(function (s) {
+      return str_(s.Kelas) === kelas;
+    })
+    .sort(function (a, b) {
+      return (ranks.rankKelasMap[a.NISN] || 999) - (ranks.rankKelasMap[b.NISN] || 999);
+    })
+    .map(function (s) {
+      return {
+        NISN: s.NISN,
+        Nama_Siswa: s.Nama_Siswa,
+        Jumlah_Nilai: s.Jumlah_Nilai,
+        Rata_Rata: s.Rata_Rata.toFixed(2),
+        Peringkat_Kelas: ranks.rankKelasMap[s.NISN] || '-',
+        Peringkat_Jenjang: ranks.rankJenjangMap[s.NISN] || '-',
+      };
+    });
+
+  return { status: 'success', data: data };
+}
+
+// ==================== CETAK RAPORT ====================
+
+function getRaportDetail(user, params) {
+  requireAuth_(user);
+  var nisn = str_(params && params.nisn);
+  if (!nisn) return { status: 'error', message: 'NISN santri wajib diisi.' };
+
+  var settings = readSettingsObj_();
+  var ta = str_(settings.Tahun_Ajaran || '2025/2026');
+  var sem = str_(settings.Semester || 'Ganjil');
+
+  var siswaList = readObjects_('Siswa');
+  var siswa = null;
+  for (var i = 0; i < siswaList.length; i++) {
+    if (str_(siswaList[i].NISN) === nisn) {
+      siswa = siswaList[i];
+      break;
+    }
+  }
+  if (!siswa) {
+    return { status: 'error', message: 'Data santri dengan NISN ' + nisn + ' tidak ditemukan.' };
+  }
+
+  var jenjang = str_(siswa.Jenjang || 'Ula');
+  var kelas = str_(siswa.Kelas || '1');
+
+  var mapelList = readObjects_('Mapel')
+    .filter(function (m) {
+      return norm_(m.Jenjang) === norm_(jenjang);
+    })
+    .sort(function (a, b) {
+      return (Number(a.Urutan) || 999) - (Number(b.Urutan) || 999);
+    });
+
+  var nilaiRows = readObjects_('Nilai').filter(function (n) {
+    return (
+      str_(n.NISN) === nisn &&
+      str_(n.Tahun_Ajaran) === ta &&
+      norm_(n.Semester) === norm_(sem) &&
+      norm_(n.Jenjang) === norm_(jenjang)
+    );
+  });
+
+  var daftarNilai = mapelList.map(function (m) {
+    var kode = str_(m.Kode_Mapel);
+    var rec = null;
+    for (var j = 0; j < nilaiRows.length; j++) {
+      if (str_(nilaiRows[j].Kode_Mapel) === kode) {
+        rec = nilaiRows[j];
+        break;
+      }
+    }
+    var kkm = Number(m.KKM) || 70;
+    var nilaiAkhir = rec && rec.Nilai_Akhir !== '' ? rec.Nilai_Akhir : '-';
+    return {
+      Nama_Mapel: str_(m.Nama_Mapel),
+      KKM: kkm,
+      Nilai_Akhir: nilaiAkhir,
+      Predikat: rec && rec.Predikat ? str_(rec.Predikat) : nilaiAkhir !== '-' ? hitungPredikat_(nilaiAkhir, kkm) : '-',
+      Deskripsi_Capaian:
+        rec && rec.Deskripsi_Capaian
+          ? str_(rec.Deskripsi_Capaian)
+          : nilaiAkhir !== '-'
+            ? hitungDeskripsi_(nilaiAkhir, str_(m.Nama_Mapel), kkm)
+            : '-',
+    };
+  });
+
+  var ranks = computeAllRanks_(jenjang);
+  var mySum = null;
+  for (var k = 0; k < ranks.summary.length; k++) {
+    if (ranks.summary[k].NISN === nisn) {
+      mySum = ranks.summary[k];
+      break;
+    }
+  }
+
+  var catRow = null;
+  var catatanList = readObjects_('Catatan');
+  for (var c = 0; c < catatanList.length; c++) {
+    if (
+      str_(catatanList[c].NISN) === nisn &&
+      str_(catatanList[c].Tahun_Ajaran) === ta &&
+      norm_(catatanList[c].Semester) === norm_(sem)
+    ) {
+      catRow = catatanList[c];
+      break;
+    }
+  }
+
+  var wali = { nama: '', id: '' };
+  var users = readObjects_('Users');
+  for (var u = 0; u < users.length; u++) {
+    if (
+      norm_(users[u].Role) === 'wali kelas' &&
+      norm_(users[u].Jenjang) === norm_(jenjang) &&
+      str_(users[u].Kelas_Binaan) === kelas
+    ) {
+      wali = { nama: str_(users[u].Nama_Lengkap), id: str_(users[u].ID_User) };
+      break;
+    }
+  }
+
+  var kepala = { nama: '', nip: '' };
+  try {
+    var idMap = JSON.parse(settings.Identitas_Jenjang || '{}');
+    var keyJen = norm_(jenjang).indexOf('wustho') >= 0 ? 'Wustho' : 'Ula';
+    var branch = idMap[keyJen] || {};
+    kepala = {
+      nama: str_(branch.namaKepala || branch.Nama_Kepala),
+      nip: str_(branch.nipKepala || branch.NIP_Kepala),
+    };
+  } catch (e) {}
+
+  return {
+    status: 'success',
+    raport: {
+      siswa: {
+        NISN: nisn,
+        Nama_Siswa: str_(siswa.Nama_Siswa),
+        Jenjang: jenjang,
+        Kelas: kelas,
+        Tahun_Ajaran: str_(siswa.Tahun_Ajaran || ta),
+        Semester: str_(siswa.Semester || sem),
+        daftarNilai: daftarNilai,
+        jumlahNilai: mySum ? mySum.Jumlah_Nilai : 0,
+        rataRata: mySum ? mySum.Rata_Rata : 0,
+        peringkatKelas: ranks.rankKelasMap[nisn] || '-',
+        totalSiswaKelas: (ranks.kelasTotalMap[kelas] || []).length || '-',
+        peringkatJenjang: ranks.rankJenjangMap[nisn] || '-',
+        totalSiswaJenjang: ranks.totalJenjang || '-',
+      },
+      catatan: {
+        Catatan_Wali: catRow ? str_(catRow.Catatan_Wali) : '',
+        Sakit: catRow ? catRow.Sakit : 0,
+        Izin: catRow ? catRow.Izin : 0,
+        Alpha: catRow ? catRow.Alpha : 0,
+        Status_Final: catRow ? catRow.Status_Final : 'DRAFT',
+      },
+      waliKelas: wali,
+      kepalaJenjang: kepala,
+      lembaga: {
+        Logo_Beranda: settings.Logo_Beranda || '',
+        Logo_Ula: settings.Logo_Ula || '',
+        Logo_Wustho: settings.Logo_Wustho || '',
+        Identitas_Jenjang: settings.Identitas_Jenjang || '{}',
+        Tahun_Ajaran_Aktif: ta,
+        Semester: sem,
+      },
+    },
+  };
+}

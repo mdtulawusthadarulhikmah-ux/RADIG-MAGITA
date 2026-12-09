@@ -1,0 +1,188 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-arabic {
+    font-family: "Amiri", "Plus Jakarta Sans", serif;
+  }
+
+  .font-raport-resmi {
+    font-family: "Times New Roman", "Noto Serif", Georgia, serif;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes santriFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes santriJump {
+  0%, 100% {
+    transform: translateY(0px) scaleY(1);
+  }
+  30% {
+    transform: translateY(3px) scaleY(0.96);
+  }
+  55% {
+    transform: translateY(-16px) scaleY(1.03);
+  }
+  80% {
+    transform: translateY(1px) scaleY(0.98);
+  }
+}
+
+@keyframes santriWave {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+  75% {
+    transform: rotate(-16deg);
+  }
+}
+
+@keyframes santriBlink {
+  0%, 44%, 48%, 92%, 96%, 100% {
+    transform: scaleY(1);
+  }
+  46%, 94% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes starTwinkle {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes cloudDrift {
+  0%, 100% {
+    transform: translateX(-8px);
+  }
+  50% {
+    transform: translateX(12px);
+  }
+}
+
+.anim-santri-float {
+  animation: santriFloat 3.4s ease-in-out infinite;
+}
+
+.anim-santri-jump {
+  animation: santriJump 2.3s cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+  transform-origin: center bottom;
+}
+
+.anim-santri-wave {
+  animation: santriWave 1.8s ease-in-out infinite;
+  transform-origin: 102px 150px;
+}
+
+.anim-santri-blink {
+  animation: santriBlink 4.5s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.anim-star-twinkle {
+  animation: starTwinkle 2.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.anim-cloud-drift {
+  animation: cloudDrift 9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-santri-float,
+  .anim-santri-jump,
+  .anim-santri-wave,
+  .anim-santri-blink,
+  .anim-star-twinkle,
+  .anim-cloud-drift {
+    animation: none !important;
+  }
+}
+
+.print-only-sheets {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheets {
+    display: block !important;
+  }
+
+  .print-scroll-wrapper {
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 210mm !important;
+    min-height: auto !important;
+  }
+
+  .print-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+}
