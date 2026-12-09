@@ -4,6 +4,7 @@ import {
   CloudUpload,
   Code2,
   Copy,
+  Download,
   Eye,
   EyeOff,
   ImagePlus,
@@ -11,22 +12,27 @@ import {
   Link2,
   RotateCcw,
   Save,
+  Share2,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {ChangeEvent, useEffect, useState} from 'react';
 import {DEFAULT_IDENTITAS_PER_MARHALAH} from '../../data/seedData';
 import {AppData, Jenjang, MarhalahIdentitas, Semester} from '../../types/madita';
+import {mergeAppDataWithDefaults} from '../../utils/raportHelpers';
 import {
+  buildShareableSpreadsheetAppUrl,
   GOOGLE_APPS_SCRIPT_CODE,
   pullDataFromSpreadsheet,
   pushDataToSpreadsheet,
+  saveSyncConfig,
   testSpreadsheetConnection,
 } from '../../utils/spreadsheetSync';
 
 interface PengaturanSpreadsheetViewProps {
   data: AppData;
   onUpdateData: (updater: (prev: AppData) => AppData) => void;
-  onReplaceAllData: (next: AppData) => void;
+  onReplaceAllData: (next: AppData, skipAutoPush?: boolean) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -36,6 +42,30 @@ function resizeLogoFileToDataUrl(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
+        const trySizes = [200, 150, 120];
+        for (const maxSide of trySizes) {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(String(reader.result || ''));
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const pngUrl = canvas.toDataURL('image/png');
+          if (pngUrl.length <= 45000) {
+            resolve(pngUrl);
+            return;
+          }
+        }
+
+        // Jika PNG masih melebihi batas sel Spreadsheet (50.000 karakter),
+        // isi latar belakang putih (#FFFFFF) terlebih dahulu sebelum konversi JPEG agar pinggir logo tidak hitam.
         const maxSide = 220;
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
@@ -48,12 +78,10 @@ function resizeLogoFileToDataUrl(file: File): Promise<string> {
           resolve(String(reader.result || ''));
           return;
         }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
-        let dataUrl = canvas.toDataURL('image/png');
-        if (dataUrl.length > 45000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        }
-        resolve(dataUrl);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
       img.onerror = () => reject(new Error('File gambar tidak dapat dibaca.'));
       img.src = String(reader.result || '');
@@ -74,6 +102,7 @@ export function PengaturanSpreadsheetView({
   const [syncingPush, setSyncingPush] = useState(false);
   const [syncingPull, setSyncingPull] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
   const [showCode, setShowCode] = useState(false);
 
   const primaryOperator = data.operatorUsers[0] || {
@@ -211,6 +240,46 @@ export function PengaturanSpreadsheetView({
     );
   };
 
+  const handleDownloadBackup = () => {
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `Backup_RADIG_MADITA_${dateStamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify('success', 'Cadangan data (.json) diunduh', 'Simpan file ini sebagai arsip aman.');
+  };
+
+  const handleRestoreBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<AppData>;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.students)) {
+        throw new Error('Format file cadangan RADIG-MADITA tidak valid.');
+      }
+      const merged = mergeAppDataWithDefaults(parsed, data);
+      onReplaceAllData(merged);
+      onNotify(
+        'success',
+        'Data berhasil dipulihkan',
+        `${merged.students.length} santri & seluruh nilai telah dimuat kembali.`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal memulihkan file cadangan',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handlePush = async () => {
     setSyncingPush(true);
     try {
@@ -251,7 +320,7 @@ export function PengaturanSpreadsheetView({
     setSyncingPull(true);
     try {
       const pulled = await pullDataFromSpreadsheet(data.settings.appsScriptUrl, data);
-      onReplaceAllData(pulled);
+      onReplaceAllData(pulled, true);
       onNotify('success', 'Data berhasil diambil dari Spreadsheet');
     } catch (err) {
       onNotify(
@@ -261,6 +330,50 @@ export function PengaturanSpreadsheetView({
       );
     } finally {
       setSyncingPull(false);
+    }
+  };
+
+  const handleSaveAppsScriptUrl = () => {
+    const cleanUrl = data.settings.appsScriptUrl.trim();
+    if (!cleanUrl) {
+      onNotify('error', 'URL Web App Apps Script masih kosong');
+      return;
+    }
+    const autoEnabled = data.settings.autoSync !== false;
+    saveSyncConfig(cleanUrl, autoEnabled);
+    onUpdateData((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        appsScriptUrl: cleanUrl,
+      },
+    }));
+    onNotify(
+      'success',
+      'Link /exec tersimpan permanen',
+      'Link ini tidak akan hilang saat halaman dimuat ulang.',
+    );
+  };
+
+  const handleCopyShareableAppLink = async () => {
+    const cleanUrl = data.settings.appsScriptUrl.trim();
+    if (!cleanUrl) {
+      onNotify('error', 'Isi & simpan dulu URL Web App (/exec) sebelum menyalin link.');
+      return;
+    }
+    const autoEnabled = data.settings.autoSync !== false;
+    const shareUrl = buildShareableSpreadsheetAppUrl(cleanUrl, autoEnabled);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShareLink(true);
+      onNotify(
+        'success',
+        'Link aplikasi terhubung Spreadsheet disalin!',
+        'Bagikan link ini ke guru/wali kelas agar otomatis tersambung ke Spreadsheet tanpa input /exec lagi.',
+      );
+      setTimeout(() => setCopiedShareLink(false), 2500);
+    } catch {
+      onNotify('error', 'Gagal menyalin otomatis');
     }
   };
 
@@ -821,29 +934,84 @@ export function PengaturanSpreadsheetView({
 
       {/* Sinkronisasi Google Spreadsheet */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <h3 className="text-base font-bold text-slate-900">
-          Sinkronisasi Google Spreadsheet (Code.gs)
-        </h3>
-        <p className="mt-1 text-xs leading-relaxed text-slate-600">
-          Hubungkan aplikasi dengan Google Apps Script agar seluruh data santri, mapel tanpa kode,
-          akun guru/wali kelas dengan kolom NIP terpisah, nilai, dan identitas per Marhalah tersimpan
-          di Google Sheets.
-        </p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Sinkronisasi Google Spreadsheet (Code.gs)
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Link <code>/exec</code> otomatis disimpan permanen di browser. Pilih mode sinkronisasi
+              otomatis atau manual, dan bagikan link aplikasi terhubung agar perangkat lain tidak
+              perlu menempel link <code>/exec</code> ulang.
+            </p>
+          </div>
+
+          {/* Pilihan Mode Sinkronisasi: Otomatis vs Manual */}
+          <div className="flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                saveSyncConfig(data.settings.appsScriptUrl, true);
+                onUpdateData((prev) => ({
+                  ...prev,
+                  settings: {...prev.settings, autoSync: true},
+                }));
+                onNotify('success', 'Sinkronisasi Otomatis diaktifkan');
+              }}
+              className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                data.settings.autoSync !== false
+                  ? 'bg-[#0B5D3B] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sync Otomatis
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                saveSyncConfig(data.settings.appsScriptUrl, false);
+                onUpdateData((prev) => ({
+                  ...prev,
+                  settings: {...prev.settings, autoSync: false},
+                }));
+                onNotify('info', 'Sinkronisasi Manual dipilih');
+              }}
+              className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                data.settings.autoSync === false
+                  ? 'bg-slate-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sync Manual
+            </button>
+          </div>
+        </div>
 
         <div className="mt-4 flex flex-col gap-3 lg:flex-row">
           <input
             type="url"
             value={data.settings.appsScriptUrl}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextUrl = e.target.value;
+              saveSyncConfig(nextUrl, data.settings.autoSync !== false);
               onUpdateData((prev) => ({
                 ...prev,
-                settings: {...prev.settings, appsScriptUrl: e.target.value},
-              }))
-            }
+                settings: {...prev.settings, appsScriptUrl: nextUrl},
+              }));
+            }}
             placeholder="https://script.google.com/macros/s/AKfycb.../exec"
             className="min-h-[44px] flex-1 rounded-lg border border-slate-200 px-3.5 text-sm"
           />
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!data.settings.appsScriptUrl.trim()}
+              onClick={handleSaveAppsScriptUrl}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Save className="h-4 w-4 text-[#0B5D3B]" />
+              Simpan Link
+            </button>
             <button
               type="button"
               disabled={testingConn || !data.settings.appsScriptUrl}
@@ -873,6 +1041,31 @@ export function PengaturanSpreadsheetView({
             </button>
           </div>
         </div>
+
+        {/* Kotak Bagikan Link Aplikasi yang Sudah Terhubung Spreadsheet */}
+        {data.settings.appsScriptUrl.trim() ? (
+          <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#0B5D3B]">
+                Bagikan Link Aplikasi + Koneksi Spreadsheet Otomatis
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[11px] text-slate-600">
+                {buildShareableSpreadsheetAppUrl(
+                  data.settings.appsScriptUrl,
+                  data.settings.autoSync !== false,
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyShareableAppLink}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-lg bg-[#0B5D3B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap"
+            >
+              {copiedShareLink ? <Check className="h-4 w-4 text-[#F5DC8E]" /> : <Share2 className="h-4 w-4 text-[#F5DC8E]" />}
+              {copiedShareLink ? 'Link Disalin!' : 'Salin Link Terhubung'}
+            </button>
+          </div>
+        ) : null}
 
         <ol className="mt-4 list-decimal space-y-1 rounded-lg border border-slate-200 bg-slate-50 py-3 pr-4 pl-8 text-xs leading-relaxed text-slate-700">
           <li>Buka Google Spreadsheet baru, lalu klik menu <strong>Ekstensi &rarr; Apps Script</strong>.</li>
@@ -912,6 +1105,46 @@ export function PengaturanSpreadsheetView({
             <code>{GOOGLE_APPS_SCRIPT_CODE}</code>
           </pre>
         ) : null}
+      </section>
+
+      {/* Cadangan & Pulihkan Data Lokal (.json) */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Cadangan &amp; Pulihkan Data (.json)
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Data Anda tetap tersimpan otomatis di browser meski aplikasi di-deploy ulang ke GitHub.
+              Gunakan fitur ini jika ingin menyimpan file cadangan tambahan atau memindahkan data ke
+              perangkat lain tanpa Spreadsheet.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0B5D3B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap shrink-0"
+            >
+              <Download className="h-4 w-4 text-[#F5DC8E]" />
+              Unduh Cadangan (.json)
+            </button>
+            <input
+              id="restore-json-backup"
+              type="file"
+              accept=".json,application/json"
+              onChange={handleRestoreBackup}
+              className="hidden"
+            />
+            <label
+              htmlFor="restore-json-backup"
+              className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-4 w-4 text-[#0B5D3B]" />
+              Pulihkan dari File
+            </label>
+          </div>
+        </div>
       </section>
     </div>
   );

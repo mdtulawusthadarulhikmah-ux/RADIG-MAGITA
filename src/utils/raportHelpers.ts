@@ -89,6 +89,44 @@ export function getStudentAttendanceSummary(
   };
 }
 
+export const DEFAULT_HARI_EFEKTIF = 120;
+
+export function getHariEfektif(data: AppData, semester: Semester): number {
+  const val = data.settings.hariEfektifPerSemester?.[semester];
+  if (val === undefined || val === null || !Number.isFinite(Number(val))) {
+    return DEFAULT_HARI_EFEKTIF;
+  }
+  return Math.max(0, Math.round(Number(val)));
+}
+
+export function calculateAttendanceStats(
+  sakit: number,
+  izin: number,
+  alpa: number,
+  hariEfektif: number,
+): {
+  hariEfektif: number;
+  totalTidakHadir: number;
+  jumlahHadir: number;
+  persentaseKehadiran: number;
+  persentaseLabel: string;
+} {
+  const he = Math.max(0, Math.round(Number(hariEfektif) || 0));
+  const s = Math.max(0, Number(sakit) || 0);
+  const i = Math.max(0, Number(izin) || 0);
+  const a = Math.max(0, Number(alpa) || 0);
+  const totalTidakHadir = s + i + a;
+  const jumlahHadir = Math.max(0, he - totalTidakHadir);
+  const pct = he > 0 ? Number(Math.min(100, Math.max(0, (jumlahHadir / he) * 100)).toFixed(1)) : 0;
+  return {
+    hariEfektif: he,
+    totalTidakHadir,
+    jumlahHadir,
+    persentaseKehadiran: pct,
+    persentaseLabel: `${pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1)}%`,
+  };
+}
+
 export interface StudentSummary {
   studentId: string;
   jumlahNilai: number;
@@ -197,6 +235,18 @@ export function mergeAppDataWithDefaults(
     settings: {
       ...fallback.settings,
       ...(parsed.settings || {}),
+      appsScriptUrl: parsed.settings?.appsScriptUrl || fallback.settings.appsScriptUrl || '',
+      autoSync: parsed.settings?.autoSync ?? fallback.settings.autoSync ?? true,
+      hariEfektifPerSemester: {
+        Ganjil:
+          parsed.settings?.hariEfektifPerSemester?.Ganjil ??
+          fallback.settings.hariEfektifPerSemester?.Ganjil ??
+          DEFAULT_HARI_EFEKTIF,
+        Genap:
+          parsed.settings?.hariEfektifPerSemester?.Genap ??
+          fallback.settings.hariEfektifPerSemester?.Genap ??
+          DEFAULT_HARI_EFEKTIF,
+      },
       identitasPerMarhalah: {
         Ula: {
           ...DEFAULT_IDENTITAS_PER_MARHALAH.Ula,

@@ -135,7 +135,9 @@ export interface AppSettings {
   tahunAjaran: string;
   semesterAktif: Semester;
   appsScriptUrl: string;
+  autoSync?: boolean;
   lastSyncAt?: string;
+  hariEfektifPerSemester?: Record<Semester, number>;
   identitasPerMarhalah: Record<Jenjang, MarhalahIdentitas>;
 }
 

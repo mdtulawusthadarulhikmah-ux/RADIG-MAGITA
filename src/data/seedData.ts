@@ -62,6 +62,11 @@ export const INITIAL_APP_DATA: AppData = {
     tahunAjaran: '2026/2027',
     semesterAktif: 'Ganjil',
     appsScriptUrl: '',
+    autoSync: true,
+    hariEfektifPerSemester: {
+      Ganjil: 120,
+      Genap: 120,
+    },
     identitasPerMarhalah: {
       Ula: {...DEFAULT_IDENTITAS_PER_MARHALAH.Ula},
       Wustho: {...DEFAULT_IDENTITAS_PER_MARHALAH.Wustho},

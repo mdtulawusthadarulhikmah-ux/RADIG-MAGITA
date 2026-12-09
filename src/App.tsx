@@ -13,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {ReactNode, useEffect, useState} from 'react';
+import {ReactNode, useEffect, useRef, useState} from 'react';
 import {ConfirmModal} from './components/ConfirmModal';
 import {ToastBanner} from './components/ToastBanner';
 import {AbsensiCatatanView} from './components/views/AbsensiCatatanView';
@@ -30,6 +30,13 @@ import {WaliKelasView} from './components/views/WaliKelasView';
 import {INITIAL_APP_DATA} from './data/seedData';
 import {ActiveTab, AppData, AuthSession, Jenjang, Role, ToastMessage} from './types/madita';
 import {createId, mergeAppDataWithDefaults} from './utils/raportHelpers';
+import {
+  fetchPublicSpreadsheetConfig,
+  loadSyncConfig,
+  pullDataFromSpreadsheet,
+  pushDataToSpreadsheet,
+  saveSyncConfig,
+} from './utils/spreadsheetSync';
 
 const STORAGE_DATA_KEY = 'radig_madita_v2_data';
 const STORAGE_SESSION_KEY = 'radig_madita_v2_session';
@@ -106,13 +113,36 @@ const NAV_ITEMS: NavItem[] = [
 
 export default function App() {
   const [data, setData] = useState<AppData>(() => {
+    const syncCfg = loadSyncConfig();
+    let baseData = INITIAL_APP_DATA;
     try {
       const saved = localStorage.getItem(STORAGE_DATA_KEY);
-      if (!saved) return INITIAL_APP_DATA;
-      return mergeAppDataWithDefaults(JSON.parse(saved), INITIAL_APP_DATA);
+      if (saved) {
+        baseData = mergeAppDataWithDefaults(JSON.parse(saved), INITIAL_APP_DATA);
+      }
     } catch {
-      return INITIAL_APP_DATA;
+      baseData = INITIAL_APP_DATA;
     }
+
+    const resolvedUrl = syncCfg.fromQuery
+      ? syncCfg.appsScriptUrl
+      : baseData.settings.appsScriptUrl || syncCfg.appsScriptUrl || '';
+    const resolvedAutoSync = syncCfg.fromQuery
+      ? syncCfg.autoSync
+      : baseData.settings.autoSync ?? syncCfg.autoSync ?? true;
+
+    if (resolvedUrl) {
+      saveSyncConfig(resolvedUrl, resolvedAutoSync);
+    }
+
+    return {
+      ...baseData,
+      settings: {
+        ...baseData.settings,
+        appsScriptUrl: resolvedUrl,
+        autoSync: resolvedAutoSync,
+      },
+    };
   });
 
   const [session, setSession] = useState<AuthSession | null>(() => {
@@ -139,12 +169,175 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
+  const hasLocalEditRef = useRef(false);
+  const skipNextAutoPushRef = useRef(false);
+  const isPushingRef = useRef(false);
+  const lastPullAtRef = useRef(0);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  const updateAppData = (updater: (prev: AppData) => AppData) => {
+    hasLocalEditRef.current = true;
+    setData(updater);
+  };
+
+  const replaceAppData = (next: AppData, skipAutoPush = false) => {
+    if (skipAutoPush) {
+      skipNextAutoPushRef.current = true;
+      hasLocalEditRef.current = false;
+    } else {
+      hasLocalEditRef.current = true;
+    }
+    setData(next);
+  };
+
+  const pullLatestFromSpreadsheet = async (force = false) => {
+    const endpoint = dataRef.current.settings.appsScriptUrl.trim();
+    const autoEnabled = dataRef.current.settings.autoSync !== false;
+    if (!endpoint || !autoEnabled) return;
+    if (hasLocalEditRef.current || isPushingRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastPullAtRef.current < 10000) return;
+    lastPullAtRef.current = now;
+    try {
+      const pulled = await pullDataFromSpreadsheet(endpoint, dataRef.current, {skipIfEmpty: true});
+      if (hasLocalEditRef.current || isPushingRef.current) return;
+      skipNextAutoPushRef.current = true;
+      setData(pulled);
+    } catch {
+      // Abaikan jika perangkat sedang offline
+    }
+  };
+
   useEffect(() => {
+    saveSyncConfig(data.settings.appsScriptUrl, data.settings.autoSync !== false);
     try {
       localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(data));
     } catch {
-      // Abaikan jika kuota browser penuh
+      // Abaikan jika kuota browser penuh (konfigurasi URL tetap aman di radig_madita_sync_config)
     }
+  }, [data]);
+
+  // Tarik konfigurasi publik (public/spreadsheet-config.json) & data terbaru saat aplikasi dibuka
+  useEffect(() => {
+    let cancelled = false;
+    const bootstrapSync = async () => {
+      const syncCfg = loadSyncConfig();
+      let endpoint = (dataRef.current.settings.appsScriptUrl || syncCfg.appsScriptUrl || '').trim();
+      let autoEnabled = dataRef.current.settings.autoSync !== false;
+
+      if (!endpoint) {
+        const publicCfg = await fetchPublicSpreadsheetConfig();
+        if (cancelled) return;
+        if (publicCfg && publicCfg.appsScriptUrl) {
+          endpoint = publicCfg.appsScriptUrl;
+          autoEnabled = publicCfg.autoSync;
+          saveSyncConfig(endpoint, autoEnabled);
+          skipNextAutoPushRef.current = true;
+          setData((prev) => ({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              appsScriptUrl: endpoint,
+              autoSync: autoEnabled,
+            },
+          }));
+        }
+      }
+
+      if (!endpoint || !autoEnabled || cancelled) return;
+      lastPullAtRef.current = Date.now();
+      try {
+        const pulled = await pullDataFromSpreadsheet(endpoint, dataRef.current, {skipIfEmpty: true});
+        if (cancelled || hasLocalEditRef.current) return;
+        skipNextAutoPushRef.current = true;
+        setData(pulled);
+      } catch {
+        // Jangan mengganggu tampilan awal jika offline atau endpoint belum siap
+      }
+    };
+
+    void bootstrapSync();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sinkron otomatis saat berpindah tab/aplikasi atau kembali membuka halaman di perangkat lain
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void pullLatestFromSpreadsheet(false);
+      } else if (
+        document.visibilityState === 'hidden' &&
+        hasLocalEditRef.current &&
+        dataRef.current.settings.appsScriptUrl.trim() &&
+        dataRef.current.settings.autoSync !== false
+      ) {
+        const snapshot = dataRef.current;
+        hasLocalEditRef.current = false;
+        isPushingRef.current = true;
+        void pushDataToSpreadsheet(snapshot.settings.appsScriptUrl.trim(), snapshot).finally(() => {
+          isPushingRef.current = false;
+        });
+      }
+    };
+
+    const handlePageHide = () => {
+      if (
+        hasLocalEditRef.current &&
+        dataRef.current.settings.appsScriptUrl.trim() &&
+        dataRef.current.settings.autoSync !== false
+      ) {
+        const snapshot = dataRef.current;
+        hasLocalEditRef.current = false;
+        void pushDataToSpreadsheet(snapshot.settings.appsScriptUrl.trim(), snapshot);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
+
+  // Kirim pembaruan (tambah, ubah, hapus) otomatis ke Spreadsheet (debounce 500ms)
+  useEffect(() => {
+    if (!hasLocalEditRef.current) return;
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
+      hasLocalEditRef.current = false;
+      return;
+    }
+
+    const endpoint = data.settings.appsScriptUrl.trim();
+    if (!endpoint || data.settings.autoSync === false) return;
+
+    const timer = window.setTimeout(() => {
+      const snapshot = dataRef.current;
+      hasLocalEditRef.current = false;
+      isPushingRef.current = true;
+      pushDataToSpreadsheet(endpoint, snapshot)
+        .then(() => {
+          skipNextAutoPushRef.current = true;
+          setData((prev) => ({
+            ...prev,
+            settings: {...prev.settings, lastSyncAt: new Date().toISOString()},
+          }));
+        })
+        .catch(() => {
+          // Biarkan pengguna tetap bekerja dan sinkron di percobaan berikutnya
+        })
+        .finally(() => {
+          isPushingRef.current = false;
+        });
+    }, 500);
+
+    return () => window.clearTimeout(timer);
   }, [data]);
 
   useEffect(() => {
@@ -178,6 +371,7 @@ export default function App() {
             setGuruTarget(null);
             setRaportTarget(null);
             notify('success', `Selamat datang, ${nextSession.nama}`);
+            void pullLatestFromSpreadsheet(true);
           }}
         />
         <ToastBanner
@@ -329,7 +523,7 @@ export default function App() {
             <AbsensiCatatanView
               data={data}
               session={session}
-              onUpdateData={(updater) => setData(updater)}
+              onUpdateData={updateAppData}
               onNotify={notify}
             />
           ) : null}
@@ -339,7 +533,7 @@ export default function App() {
               data={data}
               session={session}
               initialTarget={guruTarget}
-              onUpdateData={(updater) => setData(updater)}
+              onUpdateData={updateAppData}
               onNotify={notify}
             />
           ) : null}
@@ -366,30 +560,30 @@ export default function App() {
           ) : null}
 
           {resolvedTab === 'siswa' ? (
-            <SiswaView data={data} onUpdateData={(updater) => setData(updater)} onNotify={notify} />
+            <SiswaView data={data} onUpdateData={updateAppData} onNotify={notify} />
           ) : null}
 
           {resolvedTab === 'mapel' ? (
-            <MapelView data={data} onUpdateData={(updater) => setData(updater)} onNotify={notify} />
+            <MapelView data={data} onUpdateData={updateAppData} onNotify={notify} />
           ) : null}
 
           {resolvedTab === 'wali_kelas' ? (
             <WaliKelasView
               data={data}
-              onUpdateData={(updater) => setData(updater)}
+              onUpdateData={updateAppData}
               onNotify={notify}
             />
           ) : null}
 
           {resolvedTab === 'guru' ? (
-            <GuruView data={data} onUpdateData={(updater) => setData(updater)} onNotify={notify} />
+            <GuruView data={data} onUpdateData={updateAppData} onNotify={notify} />
           ) : null}
 
           {resolvedTab === 'pengaturan' ? (
             <PengaturanSpreadsheetView
               data={data}
-              onUpdateData={(updater) => setData(updater)}
-              onReplaceAllData={(next) => setData(next)}
+              onUpdateData={updateAppData}
+              onReplaceAllData={replaceAppData}
               onNotify={notify}
             />
           ) : null}

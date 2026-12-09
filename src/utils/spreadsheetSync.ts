@@ -269,6 +269,10 @@ function syncAll_(payload) {
   var st = payload.settings || {};
   pengaturanRows.push({ Key: 'Tahun_Ajaran', Value: st.Tahun_Ajaran || '2026/2027' });
   pengaturanRows.push({ Key: 'Semester_Aktif', Value: st.Semester_Aktif || 'Ganjil' });
+  pengaturanRows.push({ Key: 'Auto_Sync', Value: st.Auto_Sync === false ? 'TIDAK' : 'YA' });
+  var he = st.hariEfektifPerSemester || {};
+  pengaturanRows.push({ Key: 'Hari_Efektif_Ganjil', Value: he.Ganjil !== undefined ? he.Ganjil : 120 });
+  pengaturanRows.push({ Key: 'Hari_Efektif_Genap', Value: he.Genap !== undefined ? he.Genap : 120 });
 
   var idJenjang = st.identitasPerMarhalah || {};
   var logoUla = (idJenjang.Ula && idJenjang.Ula.logoDataUrl) ? idJenjang.Ula.logoDataUrl : '';
@@ -301,6 +305,8 @@ export interface SpreadsheetSyncPayload {
   settings: {
     Tahun_Ajaran: string;
     Semester_Aktif: Semester;
+    Auto_Sync: boolean;
+    hariEfektifPerSemester: Record<Semester, number>;
     identitasPerMarhalah: Record<Jenjang, MarhalahIdentitas>;
   };
   users: Record<string, string | number>[];
@@ -359,6 +365,8 @@ export function buildSpreadsheetPayload(data: AppData): SpreadsheetSyncPayload {
     settings: {
       Tahun_Ajaran: data.settings.tahunAjaran,
       Semester_Aktif: data.settings.semesterAktif,
+      Auto_Sync: data.settings.autoSync !== false,
+      hariEfektifPerSemester: data.settings.hariEfektifPerSemester || {Ganjil: 120, Genap: 120},
       identitasPerMarhalah: data.settings.identitasPerMarhalah,
     },
     users,
@@ -489,11 +497,93 @@ export async function pushDataToSpreadsheet(url: string, data: AppData): Promise
   }
 }
 
-export async function pullDataFromSpreadsheet(url: string, currentData: AppData): Promise<AppData> {
+const SYNC_CONFIG_STORAGE_KEY = 'radig_madita_sync_config';
+
+export function saveSyncConfig(appsScriptUrl: string, autoSync: boolean): void {
+  try {
+    const cleanUrl = appsScriptUrl.trim();
+    localStorage.setItem(
+      SYNC_CONFIG_STORAGE_KEY,
+      JSON.stringify({appsScriptUrl: cleanUrl, autoSync}),
+    );
+  } catch {
+    // Abaikan jika localStorage diblokir
+  }
+}
+
+export function loadSyncConfig(): {appsScriptUrl: string; autoSync: boolean; fromQuery: boolean} {
+  let savedUrl = '';
+  let savedAutoSync = true;
+  try {
+    const raw = localStorage.getItem(SYNC_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {appsScriptUrl?: string; autoSync?: boolean};
+      if (typeof parsed.appsScriptUrl === 'string') savedUrl = parsed.appsScriptUrl.trim();
+      if (typeof parsed.autoSync === 'boolean') savedAutoSync = parsed.autoSync;
+    }
+  } catch {
+    // Abaikan
+  }
+
+  let fromQuery = false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const sheetParam = params.get('sheet')?.trim();
+    const autoParam = params.get('autosync');
+    if (sheetParam) {
+      savedUrl = sheetParam;
+      fromQuery = true;
+    }
+    if (autoParam === '0' || autoParam === 'false') {
+      savedAutoSync = false;
+    } else if (autoParam === '1' || autoParam === 'true') {
+      savedAutoSync = true;
+    }
+    if (fromQuery) {
+      saveSyncConfig(savedUrl, savedAutoSync);
+    }
+  } catch {
+    // Abaikan
+  }
+
+  return {appsScriptUrl: savedUrl, autoSync: savedAutoSync, fromQuery};
+}
+
+export function buildShareableSpreadsheetAppUrl(appsScriptUrl: string, autoSync: boolean): string {
+  const cleanUrl = appsScriptUrl.trim();
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  if (!cleanUrl) return baseUrl;
+  return `${baseUrl}?sheet=${encodeURIComponent(cleanUrl)}&autosync=${autoSync ? '1' : '0'}`;
+}
+
+export async function fetchPublicSpreadsheetConfig(): Promise<{
+  appsScriptUrl: string;
+  autoSync: boolean;
+} | null> {
+  try {
+    const res = await fetch(`./spreadsheet-config.json?_t=${Date.now()}`);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {appsScriptUrl?: string; autoSync?: boolean};
+    const url = typeof json?.appsScriptUrl === 'string' ? json.appsScriptUrl.trim() : '';
+    if (!url) return null;
+    return {
+      appsScriptUrl: url,
+      autoSync: typeof json.autoSync === 'boolean' ? json.autoSync : true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pullDataFromSpreadsheet(
+  url: string,
+  currentData: AppData,
+  options?: {skipIfEmpty?: boolean},
+): Promise<AppData> {
   const endpoint = url.trim();
   if (!endpoint) throw new Error('URL Web App Apps Script belum diisi.');
   const separator = endpoint.includes('?') ? '&' : '?';
-  const response = await fetch(`${endpoint}${separator}action=getAllData`);
+  const response = await fetch(`${endpoint}${separator}action=getAllData&_t=${Date.now()}`);
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} saat membaca data dari Spreadsheet.`);
   }
@@ -511,14 +601,16 @@ export async function pullDataFromSpreadsheet(url: string, currentData: AppData)
     }
   }
 
-  const logoUla =
-    typeof json.settings?.Logo_Ula === 'string' && json.settings.Logo_Ula !== ''
-      ? json.settings.Logo_Ula
-      : currentData.settings.identitasPerMarhalah.Ula.logoDataUrl;
-  const logoWustho =
-    typeof json.settings?.Logo_Wustho === 'string' && json.settings.Logo_Wustho !== ''
-      ? json.settings.Logo_Wustho
-      : currentData.settings.identitasPerMarhalah.Wustho.logoDataUrl;
+  const hasLogoUlaKey =
+    json.settings && Object.prototype.hasOwnProperty.call(json.settings, 'Logo_Ula');
+  const hasLogoWusthoKey =
+    json.settings && Object.prototype.hasOwnProperty.call(json.settings, 'Logo_Wustho');
+  const logoUla = hasLogoUlaKey
+    ? String(json.settings.Logo_Ula || '')
+    : currentData.settings.identitasPerMarhalah.Ula.logoDataUrl;
+  const logoWustho = hasLogoWusthoKey
+    ? String(json.settings.Logo_Wustho || '')
+    : currentData.settings.identitasPerMarhalah.Wustho.logoDataUrl;
 
   const usersArr = Array.isArray(json.users) ? json.users : [];
   const operatorUsers: OperatorUser[] = usersArr
@@ -652,6 +744,35 @@ export async function pullDataFromSpreadsheet(url: string, currentData: AppData)
     }),
   );
 
+  const isSpreadsheetEmpty =
+    students.length === 0 &&
+    subjects.length === 0 &&
+    guruList.length === 0 &&
+    waliKelasList.length === 0 &&
+    operatorUsers.length === 0;
+
+  if (isSpreadsheetEmpty) {
+    if (options?.skipIfEmpty) {
+      return {
+        ...currentData,
+        settings: {
+          ...currentData.settings,
+          appsScriptUrl: endpoint,
+        },
+      };
+    }
+    throw new Error(
+      'Spreadsheet masih kosong. Klik "Kirim ke Spreadsheet" terlebih dahulu untuk mengisi data awal.',
+    );
+  }
+
+  const pulledAutoSync =
+    json.settings?.Auto_Sync !== undefined && json.settings?.Auto_Sync !== ''
+      ? String(json.settings.Auto_Sync).toUpperCase() !== 'TIDAK'
+      : currentData.settings.autoSync ?? true;
+
+  saveSyncConfig(endpoint, pulledAutoSync);
+
   return mergeAppDataWithDefaults(
     {
       students,
@@ -666,8 +787,21 @@ export async function pullDataFromSpreadsheet(url: string, currentData: AppData)
       settings: {
         ...currentData.settings,
         appsScriptUrl: endpoint,
+        autoSync: pulledAutoSync,
         tahunAjaran: String(json.settings?.Tahun_Ajaran || currentData.settings.tahunAjaran),
         semesterAktif: String(json.settings?.Semester_Aktif || '') === 'Genap' ? 'Genap' : 'Ganjil',
+        hariEfektifPerSemester: {
+          Ganjil:
+            json.settings?.Hari_Efektif_Ganjil !== undefined &&
+            json.settings?.Hari_Efektif_Ganjil !== ''
+              ? Math.max(0, Number(json.settings.Hari_Efektif_Ganjil) || 0)
+              : currentData.settings.hariEfektifPerSemester?.Ganjil ?? 120,
+          Genap:
+            json.settings?.Hari_Efektif_Genap !== undefined &&
+            json.settings?.Hari_Efektif_Genap !== ''
+              ? Math.max(0, Number(json.settings.Hari_Efektif_Genap) || 0)
+              : currentData.settings.hariEfektifPerSemester?.Genap ?? 120,
+        },
         lastSyncAt: new Date().toISOString(),
         identitasPerMarhalah: {
           Ula: {

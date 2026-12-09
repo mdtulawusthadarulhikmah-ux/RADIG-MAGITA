@@ -22,7 +22,19 @@ const EMPTY_FORM = {
   kkm: 75,
 };
 
-const KELOMPOK_OPTIONS = ['Al-Quran', 'Hadits', 'Syariah', 'Akhlak', 'Alat', 'Bahasa', 'Sejarah', 'Umum'];
+const KELOMPOK_OPTIONS = [
+  'Al-Quran',
+  'Hadits',
+  'Akidah',
+  'Syariah',
+  'Akhlak',
+  'Alat',
+  'Bahasa',
+  'Sejarah',
+  'Umum',
+];
+
+const CUSTOM_KELOMPOK_VALUE = '__custom__';
 
 export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
   const [search, setSearch] = useState('');
@@ -33,6 +45,7 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
   const [templateOpen, setTemplateOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ids: string[]; label: string} | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [isCustomKelompok, setIsCustomKelompok] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -145,6 +158,7 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
         }
         onOpenManualAdd={() => {
           setForm(EMPTY_FORM);
+          setIsCustomKelompok(false);
           setFormOpen(true);
         }}
         manualAddLabel="Tambah Mapel Manual"
@@ -211,6 +225,7 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
                           type="button"
                           onClick={() => {
                             setForm({...m});
+                            setIsCustomKelompok(!KELOMPOK_OPTIONS.includes(m.kelompok));
                             setFormOpen(true);
                           }}
                           className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
@@ -280,8 +295,20 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Kelompok</label>
                   <select
-                    value={form.kelompok}
-                    onChange={(e) => setForm({...form, kelompok: e.target.value})}
+                    value={isCustomKelompok ? CUSTOM_KELOMPOK_VALUE : form.kelompok}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === CUSTOM_KELOMPOK_VALUE) {
+                        setIsCustomKelompok(true);
+                        setForm((prev) => ({
+                          ...prev,
+                          kelompok: KELOMPOK_OPTIONS.includes(prev.kelompok) ? '' : prev.kelompok,
+                        }));
+                      } else {
+                        setIsCustomKelompok(false);
+                        setForm((prev) => ({...prev, kelompok: val}));
+                      }
+                    }}
                     className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3 text-sm"
                   >
                     {KELOMPOK_OPTIONS.map((k) => (
@@ -289,6 +316,7 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
                         {k}
                       </option>
                     ))}
+                    <option value={CUSTOM_KELOMPOK_VALUE}>Isi Sendiri...</option>
                   </select>
                 </div>
                 <div>
@@ -303,6 +331,22 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
                   />
                 </div>
               </div>
+
+              {isCustomKelompok ? (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0B5D3B]">
+                    Nama Kelompok (Isi Sendiri) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.kelompok}
+                    onChange={(e) => setForm({...form, kelompok: e.target.value})}
+                    placeholder="Contoh: Tahfidz / Tarikh / Muatan Lokal"
+                    className="min-h-[42px] w-full rounded-lg border border-[#0B5D3B]/40 bg-emerald-50/30 px-3 text-sm"
+                  />
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

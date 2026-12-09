@@ -1,5 +1,6 @@
-import {CalendarDays, FileSpreadsheet, Save} from 'lucide-react';
+import {CalendarDays, Download, FileSpreadsheet, Save} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
+import * as XLSX from 'xlsx';
 import {
   AppData,
   AttendanceNote,
@@ -10,8 +11,10 @@ import {
 } from '../../types/madita';
 import {pickField} from '../../utils/excelTemplate';
 import {
+  calculateAttendanceStats,
   createId,
   getAvailableKelas,
+  getHariEfektif,
   getStudentAttendanceSummary,
   SEMESTER_MONTHS,
 } from '../../utils/raportHelpers';
@@ -60,9 +63,16 @@ export function AbsensiCatatanView({
   const [monthlyDrafts, setMonthlyDrafts] = useState<Record<string, DraftMonthly>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, DraftSemesterNote>>({});
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [hariEfektifInput, setHariEfektifInput] = useState<number>(() =>
+    getHariEfektif(data, data.settings.semesterAktif),
+  );
 
   const monthsInSemester = SEMESTER_MONTHS[semester];
   const isRekapMode = selectedMonth === 'REKAP';
+
+  useEffect(() => {
+    setHariEfektifInput(getHariEfektif(data, semester));
+  }, [data, semester]);
 
   // Pastikan pilihan bulan valid saat semester berpindah
   useEffect(() => {
@@ -294,6 +304,51 @@ export function AbsensiCatatanView({
       `Rekap & Catatan Semester ${semester === 'Ganjil' ? '1' : '2'} disimpan`,
       `MDT. ${jenjang} Kelas ${kelas}`,
     );
+  };
+
+  const handleSaveHariEfektif = () => {
+    const cleanVal = Math.max(0, Math.round(Number(hariEfektifInput) || 0));
+    setHariEfektifInput(cleanVal);
+    onUpdateData((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        hariEfektifPerSemester: {
+          Ganjil: prev.settings.hariEfektifPerSemester?.Ganjil ?? 120,
+          Genap: prev.settings.hariEfektifPerSemester?.Genap ?? 120,
+          [semester]: cleanVal,
+        },
+      },
+    }));
+    onNotify(
+      'success',
+      `Hari Efektif Semester ${semester === 'Ganjil' ? '1 (Ganjil)' : '2 (Genap)'} disimpan`,
+      `${cleanVal} hari efektif · Persentase kehadiran otomatis diperbarui.`,
+    );
+  };
+
+  const handleExportRekapSemester = () => {
+    const rows = studentsInClass.map((st, idx) => {
+      const d = noteDrafts[st.id] || getStudentAttendanceSummary(data, st.id, semester, data.settings.tahunAjaran);
+      const stats = calculateAttendanceStats(d.sakit, d.izin, d.alpa, hariEfektifInput);
+      return {
+        No: idx + 1,
+        NIS: st.nis,
+        'Nama Santri': st.nama,
+        Sakit: d.sakit,
+        Izin: d.izin,
+        Alpa: d.alpa,
+        'Total Tidak Hadir': stats.totalTidakHadir,
+        'Hari Efektif': stats.hariEfektif,
+        'Jumlah Hadir': stats.jumlahHadir,
+        'Persentase Kehadiran': stats.persentaseLabel,
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Rekap Absensi');
+    XLSX.writeFile(wb, `Rekap_Absensi_${jenjang}_Kls_${kelas}_Sem_${semester}.xlsx`);
+    onNotify('success', 'Rekap Absensi Per Semester diunduh');
   };
 
   const handleImportRows = (rows: Record<string, string>[]) => {
@@ -616,6 +671,55 @@ export function AbsensiCatatanView({
         </button>
       </div>
 
+      {/* Pengaturan Manual Jumlah Hari Efektif Per Semester */}
+      <div className="flex flex-col gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-xs font-bold text-[#0B5D3B]">
+            Jumlah Hari Efektif — Semester {semester === 'Ganjil' ? '1 (Ganjil)' : '2 (Genap)'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-600">
+            Rumus Persentase Kehadiran = ((Hari Efektif &minus; (Sakit + Izin + Alpa)) &divide; Hari
+            Efektif) &times; 100%
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={366}
+              value={hariEfektifInput}
+              onChange={(e) => {
+                const val = Math.max(0, Number(e.target.value) || 0);
+                setHariEfektifInput(val);
+                onUpdateData((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    hariEfektifPerSemester: {
+                      Ganjil: prev.settings.hariEfektifPerSemester?.Ganjil ?? 120,
+                      Genap: prev.settings.hariEfektifPerSemester?.Genap ?? 120,
+                      [semester]: val,
+                    },
+                  },
+                }));
+              }}
+              aria-label="Jumlah Hari Efektif Semester"
+              className="font-mono-tabular min-h-[40px] w-24 rounded-lg border border-[#0B5D3B]/30 bg-white px-2.5 text-center text-sm font-bold text-[#0B5D3B]"
+            />
+            <span className="text-xs font-semibold text-slate-600">Hari</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveHariEfektif}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B5D3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap"
+          >
+            <Save className="h-3.5 w-3.5 text-[#F5DC8E]" />
+            Simpan Hari Efektif
+          </button>
+        </div>
+      </div>
+
       {studentsInClass.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
           Belum ada santri di MDT. {jenjang} Kelas {kelas}.
@@ -633,6 +737,7 @@ export function AbsensiCatatanView({
                   <th className="w-32 px-3 py-3 text-center">Izin ({selectedMonth})</th>
                   <th className="w-32 px-3 py-3 text-center">Alpa ({selectedMonth})</th>
                   <th className="px-4 py-3 text-center">Total Semester (S/I/A)</th>
+                  <th className="px-4 py-3 text-center">Kehadiran (%)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -643,6 +748,12 @@ export function AbsensiCatatanView({
                     st.id,
                     semester,
                     data.settings.tahunAjaran,
+                  );
+                  const stats = calculateAttendanceStats(
+                    sum.sakit,
+                    sum.izin,
+                    sum.alpa,
+                    hariEfektifInput,
                   );
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/70">
@@ -678,6 +789,19 @@ export function AbsensiCatatanView({
                       <td className="font-mono-tabular px-4 py-3 text-center text-xs font-semibold text-[#0B5D3B]">
                         {sum.sakit} / {sum.izin} / {sum.alpa}
                       </td>
+                      <td className="font-mono-tabular px-4 py-3 text-center text-xs font-bold">
+                        <span
+                          className={
+                            stats.persentaseKehadiran >= 90
+                              ? 'text-emerald-700'
+                              : stats.persentaseKehadiran >= 75
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }
+                        >
+                          {stats.persentaseLabel}
+                        </span>
+                      </td>
                     </tr>
                   );
                 })}
@@ -687,7 +811,95 @@ export function AbsensiCatatanView({
         </div>
       ) : (
         /* MODE REKAP SEMESTER & CATATAN WALI */
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Tabel Hasil Rekap Absensi Per Semester & Persentase Kehadiran */}
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Hasil Rekap Absensi Per Semester — MDT. {jenjang} Kelas {kelas} (Semester{' '}
+                  {semester === 'Ganjil' ? '1 / Ganjil' : '2 / Genap'})
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Acuan: <strong>{hariEfektifInput} Hari Efektif</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportRekapSemester}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 text-[#0B5D3B]" />
+                Unduh Rekap Excel
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-600">
+                  <tr>
+                    <th className="w-12 px-4 py-2.5 text-center">No</th>
+                    <th className="px-4 py-2.5">NIS</th>
+                    <th className="px-4 py-2.5">Nama Santri</th>
+                    <th className="px-3 py-2.5 text-center">Sakit</th>
+                    <th className="px-3 py-2.5 text-center">Izin</th>
+                    <th className="px-3 py-2.5 text-center">Alpa</th>
+                    <th className="px-3 py-2.5 text-center">Tidak Hadir</th>
+                    <th className="px-3 py-2.5 text-center">Hari Efektif</th>
+                    <th className="px-3 py-2.5 text-center">Hadir</th>
+                    <th className="px-4 py-2.5 text-center">Persentase Kehadiran</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {studentsInClass.map((st, idx) => {
+                    const d = noteDrafts[st.id] || {sakit: 0, izin: 0, alpa: 0};
+                    const stats = calculateAttendanceStats(
+                      d.sakit,
+                      d.izin,
+                      d.alpa,
+                      hariEfektifInput,
+                    );
+                    return (
+                      <tr key={st.id} className="hover:bg-slate-50/70">
+                        <td className="font-mono-tabular px-4 py-2.5 text-center text-xs text-slate-500">
+                          {idx + 1}
+                        </td>
+                        <td className="font-mono-tabular px-4 py-2.5 text-xs text-slate-500">
+                          {st.nis}
+                        </td>
+                        <td className="px-4 py-2.5 font-medium text-slate-900">{st.nama}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.sakit}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.izin}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.alpa}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center font-semibold text-slate-700">
+                          {stats.totalTidakHadir}
+                        </td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center text-slate-600">
+                          {stats.hariEfektif}
+                        </td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center font-semibold text-[#0B5D3B]">
+                          {stats.jumlahHadir}
+                        </td>
+                        <td className="font-mono-tabular px-4 py-2.5 text-center font-bold">
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 text-xs ${
+                              stats.persentaseKehadiran >= 90
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : stats.persentaseKehadiran >= 75
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {stats.persentaseLabel}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {studentsInClass.map((st) => {
             const d = noteDrafts[st.id] || {
               sakit: 0,
@@ -704,6 +916,7 @@ export function AbsensiCatatanView({
               semester,
               data.settings.tahunAjaran,
             ).hasMonthly;
+            const stats = calculateAttendanceStats(d.sakit, d.izin, d.alpa, hariEfektifInput);
             return (
               <div
                 key={st.id}
@@ -711,7 +924,12 @@ export function AbsensiCatatanView({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                   <div>
-                    <h4 className="text-sm font-bold text-slate-900">{st.nama}</h4>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-sm font-bold text-slate-900">{st.nama}</h4>
+                      <span className="font-mono-tabular rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-[#0B5D3B]">
+                        Hadir {stats.jumlahHadir}/{stats.hariEfektif} ({stats.persentaseLabel})
+                      </span>
+                    </div>
                     <p className="font-mono-tabular text-xs text-slate-500">
                       NIS {st.nis} · Wali: {st.namaWali}
                       {hasMonthly ? ' · Terakumulasi dari absensi bulanan' : ''}
