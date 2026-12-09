@@ -20,6 +20,7 @@ function copyAssetsPlugin() {
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [react(), tailwindcss(), copyAssetsPlugin()],
     resolve: {
       alias: {
