@@ -80,24 +80,6 @@ export function LoginView({data, onLoginSuccess}: LoginViewProps) {
     });
   };
 
-  const fillDemo = (targetRole: Role) => {
-    setRole(targetRole);
-    setError('');
-    if (targetRole === 'operator') {
-      const firstOp = data.operatorUsers[0];
-      setUsername(firstOp?.username || 'admin');
-      setPassword(firstOp?.password || '123');
-    } else if (targetRole === 'wali_kelas') {
-      const firstWali = data.waliKelasList[0];
-      setUsername(firstWali?.username || 'wali.ula1');
-      setPassword(firstWali?.password || '123');
-    } else {
-      const firstGuru = data.guruList[0];
-      setUsername(firstGuru?.username || 'guru.abdurrahman');
-      setPassword(firstGuru?.password || '123');
-    }
-  };
-
   return (
     <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-[#DDF0E6] via-[#F5FBF7] to-[#D7ECE1] text-slate-900">
       {/* Cahaya gradasi dekoratif lembut di latar belakang */}
@@ -224,31 +206,6 @@ export function LoginView({data, onLoginSuccess}: LoginViewProps) {
               <ArrowRight className="h-4 w-4 text-[#F5DC8E]" />
             </button>
           </form>
-
-          {/* Pintasan Demo Minimal */}
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5 border-t border-[#0B5D3B]/10 pt-4">
-            <button
-              type="button"
-              onClick={() => fillDemo('guru_mapel')}
-              className="min-h-[36px] rounded-lg border border-[#0B5D3B]/20 bg-white px-3.5 text-xs font-semibold text-[#0B5D3B] transition-colors hover:border-[#C9A227] hover:bg-[#FDF8E8]"
-            >
-              Demo Guru
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('wali_kelas')}
-              className="min-h-[36px] rounded-lg border border-[#0B5D3B]/20 bg-white px-3.5 text-xs font-semibold text-[#0B5D3B] transition-colors hover:border-[#C9A227] hover:bg-[#FDF8E8]"
-            >
-              Demo Wali
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('operator')}
-              className="min-h-[36px] rounded-lg border border-[#0B5D3B]/20 bg-white px-3.5 text-xs font-semibold text-[#0B5D3B] transition-colors hover:border-[#C9A227] hover:bg-[#FDF8E8]"
-            >
-              Demo Operator
-            </button>
-          </div>
         </div>
       </div>
     </div>

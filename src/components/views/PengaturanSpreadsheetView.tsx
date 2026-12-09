@@ -4,13 +4,16 @@ import {
   CloudUpload,
   Code2,
   Copy,
+  Eye,
+  EyeOff,
   ImagePlus,
+  KeyRound,
   Link2,
   RotateCcw,
   Save,
   Trash2,
 } from 'lucide-react';
-import {ChangeEvent, useState} from 'react';
+import {ChangeEvent, useEffect, useState} from 'react';
 import {DEFAULT_IDENTITAS_PER_MARHALAH} from '../../data/seedData';
 import {AppData, Jenjang, MarhalahIdentitas, Semester} from '../../types/madita';
 import {
@@ -72,6 +75,65 @@ export function PengaturanSpreadsheetView({
   const [syncingPull, setSyncingPull] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showCode, setShowCode] = useState(false);
+
+  const primaryOperator = data.operatorUsers[0] || {
+    id: 'op-1',
+    username: 'admin',
+    password: '123',
+    nama: 'Operator Madrasah',
+    nip: '',
+  };
+  const [opNama, setOpNama] = useState(primaryOperator.nama);
+  const [opNip, setOpNip] = useState(primaryOperator.nip || '');
+  const [opUsername, setOpUsername] = useState(primaryOperator.username);
+  const [opPassword, setOpPassword] = useState(primaryOperator.password);
+  const [showOpPass, setShowOpPass] = useState(false);
+
+  useEffect(() => {
+    const current = data.operatorUsers[0];
+    if (current) {
+      setOpNama(current.nama);
+      setOpNip(current.nip || '');
+      setOpUsername(current.username);
+      setOpPassword(current.password);
+    }
+  }, [data.operatorUsers]);
+
+  const handleSaveOperatorAccount = () => {
+    const cleanUser = opUsername.trim();
+    const cleanPass = opPassword.trim();
+    const cleanNama = opNama.trim() || 'Operator Madrasah';
+    if (!cleanUser || !cleanPass) {
+      onNotify('error', 'Username & Password wajib diisi');
+      return;
+    }
+    if (/\s/.test(cleanUser)) {
+      onNotify('error', 'Username tidak boleh mengandung spasi');
+      return;
+    }
+    onUpdateData((prev) => {
+      const rest = prev.operatorUsers.slice(1);
+      const base = prev.operatorUsers[0] || {id: 'op-1'};
+      return {
+        ...prev,
+        operatorUsers: [
+          {
+            ...base,
+            nama: cleanNama,
+            nip: opNip.trim(),
+            username: cleanUser,
+            password: cleanPass,
+          },
+          ...rest,
+        ],
+      };
+    });
+    onNotify(
+      'success',
+      'Username & Password Operator diperbarui',
+      'Gunakan akun baru ini saat login berikutnya (dan klik Kirim ke Spreadsheet jika memakai sinkronisasi).',
+    );
+  };
 
   const activeIdentitas = data.settings.identitasPerMarhalah[activeMarhalah];
 
@@ -260,6 +322,88 @@ export function PengaturanSpreadsheetView({
               <option value="Ganjil">Ganjil</option>
               <option value="Genap">Genap</option>
             </select>
+          </div>
+        </div>
+      </section>
+
+      {/* Akun Login Operator (Ubah Username & Password) */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-[#0B5D3B]" />
+            <h3 className="text-base font-bold text-slate-900">
+              Akun Login Operator (Ubah Username &amp; Password)
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveOperatorAccount}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B5D3B] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap"
+          >
+            <Save className="h-3.5 w-3.5 text-[#F5DC8E]" />
+            Simpan Akun Operator
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-slate-500">
+          Untuk mengganti akun Guru Mapel buka menu <strong>Guru &amp; Penugasan Mapel</strong>,
+          dan untuk Wali Kelas buka menu <strong>Data Wali Kelas</strong>.
+        </p>
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Nama Operator</label>
+            <input
+              type="text"
+              value={opNama}
+              onChange={(e) => setOpNama(e.target.value)}
+              placeholder="Operator Madrasah"
+              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              NIP / NUPTK (Opsional)
+            </label>
+            <input
+              type="text"
+              value={opNip}
+              onChange={(e) => setOpNip(e.target.value)}
+              placeholder="-"
+              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Username Operator
+            </label>
+            <input
+              type="text"
+              value={opUsername}
+              onChange={(e) => setOpUsername(e.target.value)}
+              placeholder="admin"
+              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3 text-sm font-medium"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Password Operator
+            </label>
+            <div className="relative">
+              <input
+                type={showOpPass ? 'text' : 'password'}
+                value={opPassword}
+                onChange={(e) => setOpPassword(e.target.value)}
+                placeholder="Password baru"
+                className="min-h-[42px] w-full rounded-lg border border-slate-200 pr-10 pl-3 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowOpPass((v) => !v)}
+                className="absolute top-1/2 right-2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:text-slate-700"
+                aria-label="Lihat atau sembunyikan password"
+              >
+                {showOpPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
         </div>
       </section>
