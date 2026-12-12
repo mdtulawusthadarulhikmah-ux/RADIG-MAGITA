@@ -1,15 +1,23 @@
 import {Pencil, Trash2, X} from 'lucide-react';
 import {FormEvent, useMemo, useState} from 'react';
 import {AppData, Jenjang, Student} from '../../types/madita';
-import {normalizeJenjang, pickField} from '../../utils/excelTemplate';
+import {
+  normalizeCompareText,
+  normalizeJenjang,
+  parseKelasNumber,
+  pickField,
+} from '../../utils/excelTemplate';
 import {createId, getAvailableKelas} from '../../utils/raportHelpers';
 import {ConfirmModal} from '../ConfirmModal';
 import {MasterCrudToolbar} from '../MasterCrudToolbar';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface SiswaViewProps {
   data: AppData;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -59,112 +67,185 @@ export function SiswaView({data, onUpdateData, onNotify}: SiswaViewProps) {
     setFormOpen(true);
   };
 
-  const handleSave = (e: FormEvent) => {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!form.nis.trim() || !form.nama.trim()) {
       onNotify('error', 'Data belum lengkap', 'NIS dan Nama Santri wajib diisi.');
       return;
     }
 
-    const dup = data.students.find(
-      (s) => s.nis.trim() === form.nis.trim() && s.id !== form.id,
-    );
-    if (dup) {
-      onNotify('error', 'NIS sudah terdaftar', `NIS ${form.nis} sudah dipakai oleh ${dup.nama}.`);
-      return;
+    try {
+      await onUpdateData(
+        (prev) => {
+          const payload: Student = {
+            id: form.id || createId('st'),
+            nis: form.nis.trim(),
+            nisn: form.nisn.trim(),
+            nama: form.nama.trim(),
+            jenisKelamin: form.jenisKelamin,
+            jenjang: form.jenjang,
+            kelas: form.kelas,
+            namaWali: form.namaWali.trim() || '-',
+          };
+          const exists = prev.students.some((s) => s.id === payload.id);
+          return {
+            ...prev,
+            students: exists
+              ? prev.students.map((s) => (s.id === payload.id ? payload : s))
+              : [...prev.students, payload],
+          };
+        },
+        {rethrow: true},
+      );
+
+      onNotify('success', form.id ? 'Data santri diperbarui' : 'Santri baru ditambahkan', form.nama);
+      setFormOpen(false);
+    } catch {
+      // Notifikasi kegagalan sudah ditampilkan oleh sinkronisasi Firebase
     }
-
-    onUpdateData((prev) => {
-      const payload: Student = {
-        id: form.id || createId('st'),
-        nis: form.nis.trim(),
-        nisn: form.nisn.trim(),
-        nama: form.nama.trim(),
-        jenisKelamin: form.jenisKelamin,
-        jenjang: form.jenjang,
-        kelas: form.kelas,
-        namaWali: form.namaWali.trim() || '-',
-      };
-      const exists = prev.students.some((s) => s.id === payload.id);
-      return {
-        ...prev,
-        students: exists
-          ? prev.students.map((s) => (s.id === payload.id ? payload : s))
-          : [...prev.students, payload],
-      };
-    });
-
-    onNotify('success', form.id ? 'Data santri diperbarui' : 'Santri baru ditambahkan', form.nama);
-    setFormOpen(false);
   };
 
-  const handleDeleteConfirmed = () => {
+  const handleDeleteConfirmed = async () => {
     if (!confirmDelete) return;
+    const count = confirmDelete.ids.length;
     const targetSet = new Set(confirmDelete.ids);
-    onUpdateData((prev) => ({
-      ...prev,
-      students: prev.students.filter((s) => !targetSet.has(s.id)),
-      scores: prev.scores.filter((sc) => !targetSet.has(sc.studentId)),
-      attendanceNotes: prev.attendanceNotes.filter((att) => !targetSet.has(att.studentId)),
-    }));
-    setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
-    onNotify('success', 'Data santri dihapus', `${confirmDelete.ids.length} santri berhasil dihapus.`);
-    setConfirmDelete(null);
+    try {
+      await onUpdateData(
+        (prev) => ({
+          ...prev,
+          students: prev.students.filter((s) => !targetSet.has(s.id)),
+          scores: prev.scores.filter((sc) => !targetSet.has(sc.studentId)),
+          monthlyAttendance: prev.monthlyAttendance.filter((ma) => !targetSet.has(ma.studentId)),
+          attendanceNotes: prev.attendanceNotes.filter((att) => !targetSet.has(att.studentId)),
+        }),
+        {rethrow: true},
+      );
+      setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
+      onNotify('success', 'Data santri dihapus', `${count} santri berhasil dihapus.`);
+      setConfirmDelete(null);
+    } catch {
+      // Pertahankan dialog agar pengguna tahu penghapusan gagal tersimpan
+    }
   };
 
-  const handleImportRows = (rows: Record<string, string>[]) => {
+  const cleanIdentifier = (val: string): string => {
+    const t = val.trim();
+    if (!t) return '';
+    const lower = t.toLowerCase();
+    if (
+      ['-', '—', '--', '---', '0', 'n/a', 'na', 'null', 'none', 'kosong', '.'].includes(lower) ||
+      /^[-—_.]+$/.test(t)
+    ) {
+      return '';
+    }
+    return t;
+  };
+
+  const handleImportRows = async (rows: Record<string, string>[]): Promise<ImportSummaryResult> => {
     let added = 0;
     let updated = 0;
     let skipped = 0;
 
-    onUpdateData((prev) => {
-      const list = [...prev.students];
-      for (const row of rows) {
-        const nis = pickField(row, ['nis']);
-        const nama = pickField(row, ['nama santri', 'nama_lengkap', 'nama']);
-        if (!nis || !nama) {
-          skipped++;
-          continue;
-        }
-        const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang']));
-        const maxK = jenjang === 'Wustho' ? 3 : 6;
-        const parsedKelas = Math.min(maxK, Math.max(1, Number(pickField(row, ['kelas'])) || 1));
-        const jkRaw = pickField(row, ['l/p', 'jk', 'jenis kelamin']).toUpperCase();
-        const jenisKelamin: 'L' | 'P' = jkRaw.startsWith('P') ? 'P' : 'L';
-        const nisn = pickField(row, ['nisn']);
-        const namaWali = pickField(row, ['nama orang tua/wali', 'nama wali', 'orang tua']) || '-';
+    try {
+      await onUpdateData(
+        (prev) => {
+          const list = [...prev.students];
+          let autoCounter = list.length + 1;
+          for (const row of rows) {
+            const nama = pickField(
+              row,
+              ['nama santri', 'nama siswa', 'nama lengkap santri', 'nama lengkap', 'nama_lengkap', 'nama'],
+              ['wali', 'orang tua', 'ortu', 'ayah', 'ibu'],
+            ).trim();
+            if (!nama) {
+              skipped++;
+              continue;
+            }
 
-        const idx = list.findIndex((s) => s.nis === nis);
-        if (idx >= 0) {
-          list[idx] = {
-            ...list[idx],
-            nisn: nisn || list[idx].nisn,
-            nama,
-            jenisKelamin,
-            jenjang,
-            kelas: parsedKelas,
-            namaWali,
-          };
-          updated++;
-        } else {
-          list.push({
-            id: createId('st'),
-            nis,
-            nisn,
-            nama,
-            jenisKelamin,
-            jenjang,
-            kelas: parsedKelas,
-            namaWali,
-          });
-          added++;
-        }
-      }
-      return {...prev, students: list};
-    });
+            const rawNis = cleanIdentifier(
+              pickField(
+                row,
+                ['nis', 'nis santri', 'no induk', 'no. induk', 'nomor induk', 'id santri'],
+                ['nisn'],
+              ),
+            );
+            const nisn = cleanIdentifier(pickField(row, ['nisn']));
+            const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang', 'tingkat']));
+            const parsedKelas = parseKelasNumber(pickField(row, ['kelas', 'kls']), jenjang);
+            const jkRaw = pickField(row, ['l/p', 'jk', 'jenis kelamin', 'kelamin']).toUpperCase();
+            const jenisKelamin: 'L' | 'P' =
+              jkRaw.startsWith('P') || jkRaw.includes('PEREMPUAN') || jkRaw.includes('WANITA')
+                ? 'P'
+                : 'L';
+            const namaWali =
+              pickField(row, ['nama orang tua/wali', 'nama wali', 'orang tua', 'wali']).trim() ||
+              '-';
 
-    onNotify('success', 'Impor Santri Selesai', `${added} ditambah, ${updated} diperbarui.`);
-    return {added, updated, skipped};
+            let nis = rawNis || nisn;
+            const normNama = normalizeCompareText(nama);
+
+            // Cocokkan santri yang sama berdasarkan Nama + Marhalah + Kelas (NIS ganda tetap terbaca sebagai santri terpisah bila namanya berbeda)
+            const idx = list.findIndex(
+              (s) =>
+                normalizeCompareText(s.nama) === normNama &&
+                s.jenjang === jenjang &&
+                s.kelas === parsedKelas &&
+                (!nis || !s.nis.trim() || s.nis.trim() === nis),
+            );
+
+            if (!nis) {
+              if (idx >= 0) {
+                nis = list[idx].nis;
+              } else {
+                const prefix = jenjang === 'Wustho' ? '261' : '260';
+                nis = `${prefix}${parsedKelas}${String(autoCounter++).padStart(3, '0')}`;
+                while (list.some((s) => s.nis === nis)) {
+                  nis = `${prefix}${parsedKelas}${String(autoCounter++).padStart(3, '0')}`;
+                }
+              }
+            }
+
+            if (idx >= 0) {
+              list[idx] = {
+                ...list[idx],
+                nis,
+                nisn: nisn || list[idx].nisn,
+                nama,
+                jenisKelamin,
+                jenjang,
+                kelas: parsedKelas,
+                namaWali,
+              };
+              updated++;
+            } else {
+              list.push({
+                id: createId('st'),
+                nis,
+                nisn,
+                nama,
+                jenisKelamin,
+                jenjang,
+                kelas: parsedKelas,
+                namaWali,
+              });
+              added++;
+            }
+          }
+          return {...prev, students: list};
+        },
+        {rethrow: true},
+      );
+
+      onNotify('success', 'Impor Santri Selesai', `${added} ditambah, ${updated} diperbarui.`);
+      return {added, updated, skipped};
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data santri ke database.',
+      };
+    }
   };
 
   const allSelected = filtered.length > 0 && filtered.every((s) => selectedIds.includes(s.id));

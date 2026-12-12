@@ -1,0 +1,358 @@
+{
+  "entities": {
+    "MadrasahSettings": {
+      "title": "MadrasahSettings",
+      "description": "Global academic settings and raport kop identity per marhalah",
+      "type": "object",
+      "properties": {
+        "tahunAjaran": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "semesterAktif": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "hariEfektifGanjil": { "type": "number" },
+        "hariEfektifGenap": { "type": "number" },
+        "identitasUla": { "type": "object" },
+        "identitasWustho": { "type": "object" },
+        "initialized": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tahunAjaran", "semesterAktif", "hariEfektifGanjil", "hariEfektifGenap", "identitasUla", "identitasWustho", "initialized", "updatedAt"]
+    },
+    "UserBinding": {
+      "title": "UserBinding",
+      "description": "Maps a verified Google auth UID to a madrasah role and account ID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["operator", "wali_kelas", "guru_mapel"] },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usernameLower": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jenjang": { "type": "string", "enum": ["", "Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "verifierHash": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "accountId", "usernameLower", "nama", "jenjang", "kelas", "verifierHash", "updatedAt"]
+    },
+    "AccountSecret": {
+      "title": "AccountSecret",
+      "description": "Operator-only salted SHA-256 credential verifier for role binding",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["operator", "wali_kelas", "guru_mapel"] },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usernameLower": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "verifierHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "jenjang": { "type": "string", "enum": ["", "Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "accountId", "usernameLower", "verifierHash", "jenjang", "kelas", "updatedAt"]
+    },
+    "OperatorVaultItem": {
+      "title": "OperatorVaultItem",
+      "description": "Operator-only credential management record",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["operator", "wali_kelas", "guru_mapel"] },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "password": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "role", "username", "password", "updatedAt"]
+    },
+    "PublicDirectoryEntry": {
+      "title": "PublicDirectoryEntry",
+      "description": "Non-PII lookup record for resolving username to accountId and display name",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["operator", "wali_kelas", "guru_mapel"] },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jenjang": { "type": "string", "enum": ["", "Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "role", "nama", "jenjang", "kelas", "updatedAt"]
+    },
+    "GuruScope": {
+      "title": "GuruScope",
+      "description": "Operator-managed class and mapel permissions for a Guru Mapel",
+      "type": "object",
+      "properties": {
+        "guruId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "assignedClassKeys": { "type": "array" },
+        "assignedMapelKeys": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guruId", "active", "assignedClassKeys", "assignedMapelKeys", "updatedAt"]
+    },
+    "WaliScope": {
+      "title": "WaliScope",
+      "description": "Operator-managed class permission for a Wali Kelas",
+      "type": "object",
+      "properties": {
+        "waliId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["waliId", "active", "jenjang", "kelas", "classKey", "updatedAt"]
+    },
+    "WaliPublicInfo": {
+      "title": "WaliPublicInfo",
+      "description": "Class Wali Kelas name and NIP for Raport signatures",
+      "type": "object",
+      "properties": {
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 60 },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama", "nip", "jenjang", "kelas", "classKey", "updatedAt"]
+    },
+    "OperatorProfile": {
+      "title": "OperatorProfile",
+      "description": "Operator profile information",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "nama", "nip", "updatedAt"]
+    },
+    "WaliProfile": {
+      "title": "WaliProfile",
+      "description": "Private Wali Kelas PII profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 60 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "noHp": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nama", "nip", "nik", "username", "jenjang", "kelas", "classKey", "noHp", "updatedAt"]
+    },
+    "GuruProfile": {
+      "title": "GuruProfile",
+      "description": "Private Guru Mapel PII profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 60 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "noHp": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nama", "nip", "nik", "username", "noHp", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Santri enrollment record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "nisn": { "type": "string", "maxLength": 40 },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jenisKelamin": { "type": "string", "enum": ["L", "P"] },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "namaWali": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nis", "nisn", "nama", "jenisKelamin", "jenjang", "kelas", "classKey", "namaWali", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Mata pelajaran per marhalah and kelas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kelompok": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "kkm": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nama", "kelompok", "jenjang", "kelas", "classKey", "kkm", "updatedAt"]
+    },
+    "TeachingAssignment": {
+      "title": "TeachingAssignment",
+      "description": "Assigns a Guru Mapel to a subject in a specific class",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guruId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "mapelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignmentKey": { "type": "string", "minLength": 6, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "guruId", "jenjang", "kelas", "classKey", "mapelId", "assignmentKey", "updatedAt"]
+    },
+    "ScoreEntry": {
+      "title": "ScoreEntry",
+      "description": "Santri academic score for a subject and semester",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mapelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "assignmentKey": { "type": "string", "minLength": 6, "maxLength": 160 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "tahunAjaran": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "nilaiHarian": { "type": "number" },
+        "nilaiUts": { "type": "number" },
+        "nilaiUas": { "type": "number" },
+        "nilaiAkhir": { "type": "number" },
+        "predikat": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "catatan": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "mapelId", "jenjang", "kelas", "classKey", "assignmentKey", "semester", "tahunAjaran", "nilaiHarian", "nilaiUts", "nilaiUas", "nilaiAkhir", "predikat", "catatan", "updatedBy", "updatedAt"]
+    },
+    "MonthlyAttendance": {
+      "title": "MonthlyAttendance",
+      "description": "Monthly attendance record per santri",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "tahunAjaran": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "bulan": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "sakit": { "type": "number" },
+        "izin": { "type": "number" },
+        "alpa": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "jenjang", "kelas", "classKey", "semester", "tahunAjaran", "bulan", "sakit", "izin", "alpa", "updatedBy", "updatedAt"]
+    },
+    "AttendanceNote": {
+      "title": "AttendanceNote",
+      "description": "Semester attendance totals and Wali Kelas private notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jenjang": { "type": "string", "enum": ["Ula", "Wustho"] },
+        "kelas": { "type": "number" },
+        "classKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "tahunAjaran": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "sakit": { "type": "number" },
+        "izin": { "type": "number" },
+        "alpa": { "type": "number" },
+        "manualTotal": { "type": "boolean" },
+        "sikapSpiritual": { "type": "string", "maxLength": 300 },
+        "sikapSosial": { "type": "string", "maxLength": 300 },
+        "catatanWali": { "type": "string", "maxLength": 600 },
+        "keputusanNaik": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "jenjang", "kelas", "classKey", "semester", "tahunAjaran", "sakit", "izin", "alpa", "manualTotal", "sikapSpiritual", "sikapSosial", "catatanWali", "keputusanNaik", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/madrasahSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/MadrasahSettings" },
+      "description": "Global academic settings and raport identity"
+    },
+    "/userBindings/{uid}": {
+      "schema": { "$ref": "#/entities/UserBinding" },
+      "description": "Verified Google UID role bindings"
+    },
+    "/accountSecrets/{secretId}": {
+      "schema": { "$ref": "#/entities/AccountSecret" },
+      "description": "Operator-only password verifiers"
+    },
+    "/operatorVault/{accountId}": {
+      "schema": { "$ref": "#/entities/OperatorVaultItem" },
+      "description": "Operator-only account credential vault"
+    },
+    "/publicDirectory/{lookupId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryEntry" },
+      "description": "Single-document username lookup directory"
+    },
+    "/guruScopes/{guruId}": {
+      "schema": { "$ref": "#/entities/GuruScope" },
+      "description": "Assigned class and mapel scope allowlists per Guru Mapel"
+    },
+    "/waliScopes/{waliId}": {
+      "schema": { "$ref": "#/entities/WaliScope" },
+      "description": "Assigned class scope allowlist per Wali Kelas"
+    },
+    "/waliPublic/{classKey}": {
+      "schema": { "$ref": "#/entities/WaliPublicInfo" },
+      "description": "Public Wali Kelas name and NIP per class for Raport printing"
+    },
+    "/operatorProfiles/{opId}": {
+      "schema": { "$ref": "#/entities/OperatorProfile" },
+      "description": "Operator profile metadata"
+    },
+    "/waliProfiles/{waliId}": {
+      "schema": { "$ref": "#/entities/WaliProfile" },
+      "description": "Private Wali Kelas PII profile"
+    },
+    "/guruProfiles/{guruId}": {
+      "schema": { "$ref": "#/entities/GuruProfile" },
+      "description": "Private Guru Mapel PII profile"
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Santri records"
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Mata pelajaran records"
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TeachingAssignment" },
+      "description": "Guru Mapel teaching assignments"
+    },
+    "/scores/{scoreId}": {
+      "schema": { "$ref": "#/entities/ScoreEntry" },
+      "description": "Santri grades per subject and semester"
+    },
+    "/monthlyAttendance/{maId}": {
+      "schema": { "$ref": "#/entities/MonthlyAttendance" },
+      "description": "Santri monthly attendance"
+    },
+    "/attendanceNotes/{attId}": {
+      "schema": { "$ref": "#/entities/AttendanceNote" },
+      "description": "Wali Kelas semester attitudes, notes, and totals"
+    }
+  }
+}

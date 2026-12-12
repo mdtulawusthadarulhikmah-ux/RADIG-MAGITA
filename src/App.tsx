@@ -1,4 +1,10 @@
 import {
+  onAuthStateChanged,
+  signInWithPopup,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  AlertTriangle,
   BookOpen,
   CalendarCheck,
   GraduationCap,
@@ -7,13 +13,15 @@ import {
   Menu,
   PenLine,
   Printer,
+  RefreshCw,
   Settings,
   TableProperties,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
-import {ReactNode, useEffect, useRef, useState} from 'react';
+import {ReactNode, useCallback, useEffect, useRef, useState} from 'react';
+import mascotEmblemImg from './assets/images/mascot_santri_emblem_1796962937511.jpg';
 import {ConfirmModal} from './components/ConfirmModal';
 import {ToastBanner} from './components/ToastBanner';
 import {AbsensiCatatanView} from './components/views/AbsensiCatatanView';
@@ -28,18 +36,31 @@ import {RaportPrintView} from './components/views/RaportPrintView';
 import {SiswaView} from './components/views/SiswaView';
 import {WaliKelasView} from './components/views/WaliKelasView';
 import {INITIAL_APP_DATA} from './data/seedData';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  formatFirestoreErrorMessage,
+  googleProvider,
+} from './firebase';
+import {
+  clearUserBinding,
+  commitAppDataDeltaToFirestore,
+  ensureDatabaseBootstrapped,
+  loginAndBindWithCredentials,
+  resolveExistingBindingSession,
+  ScopedFirestoreState,
+  subscribeScopedFirestoreData,
+} from './services/firestoreSync';
 import {ActiveTab, AppData, AuthSession, Jenjang, Role, ToastMessage} from './types/madita';
 import {createId, mergeAppDataWithDefaults} from './utils/raportHelpers';
 import {
   fetchPublicSpreadsheetConfig,
   loadSyncConfig,
-  pullDataFromSpreadsheet,
   pushDataToSpreadsheet,
   saveSyncConfig,
 } from './utils/spreadsheetSync';
 
 const STORAGE_DATA_KEY = 'radig_madita_v2_data';
-const STORAGE_SESSION_KEY = 'radig_madita_v2_session';
 
 interface NavItem {
   id: ActiveTab;
@@ -76,7 +97,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     id: 'raport',
     label: 'Raport',
-    roles: ['operator', 'wali_kelas', 'guru_mapel'],
+    roles: ['operator', 'wali_kelas'],
     icon: <Printer className="h-4 w-4" />,
   },
   {
@@ -111,48 +132,62 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+function createEmptyScopedData(prevSettings: AppData['settings']): AppData {
+  return {
+    settings: prevSettings,
+    operatorUsers: [],
+    waliKelasList: [],
+    guruList: [],
+    students: [],
+    subjects: [],
+    assignments: [],
+    scores: [],
+    monthlyAttendance: [],
+    attendanceNotes: [],
+  };
+}
+
+function loadOperatorSeedData(): AppData {
+  const syncCfg = loadSyncConfig();
+  let baseData = INITIAL_APP_DATA;
+  try {
+    const saved = localStorage.getItem(STORAGE_DATA_KEY);
+    if (saved) {
+      baseData = mergeAppDataWithDefaults(JSON.parse(saved), INITIAL_APP_DATA);
+    }
+  } catch {
+    baseData = INITIAL_APP_DATA;
+  }
+
+  const resolvedUrl = syncCfg.fromQuery
+    ? syncCfg.appsScriptUrl
+    : baseData.settings.appsScriptUrl || syncCfg.appsScriptUrl || '';
+  const resolvedAutoSync = syncCfg.fromQuery
+    ? syncCfg.autoSync
+    : baseData.settings.autoSync ?? syncCfg.autoSync ?? true;
+
+  if (resolvedUrl) {
+    saveSyncConfig(resolvedUrl, resolvedAutoSync);
+  }
+
+  return {
+    ...baseData,
+    operatorUsers: baseData.operatorUsers,
+    settings: {
+      ...baseData.settings,
+      appsScriptUrl: resolvedUrl,
+      autoSync: resolvedAutoSync,
+    },
+  };
+}
+
 export default function App() {
-  const [data, setData] = useState<AppData>(() => {
-    const syncCfg = loadSyncConfig();
-    let baseData = INITIAL_APP_DATA;
-    try {
-      const saved = localStorage.getItem(STORAGE_DATA_KEY);
-      if (saved) {
-        baseData = mergeAppDataWithDefaults(JSON.parse(saved), INITIAL_APP_DATA);
-      }
-    } catch {
-      baseData = INITIAL_APP_DATA;
-    }
-
-    const resolvedUrl = syncCfg.fromQuery
-      ? syncCfg.appsScriptUrl
-      : baseData.settings.appsScriptUrl || syncCfg.appsScriptUrl || '';
-    const resolvedAutoSync = syncCfg.fromQuery
-      ? syncCfg.autoSync
-      : baseData.settings.autoSync ?? syncCfg.autoSync ?? true;
-
-    if (resolvedUrl) {
-      saveSyncConfig(resolvedUrl, resolvedAutoSync);
-    }
-
-    return {
-      ...baseData,
-      settings: {
-        ...baseData.settings,
-        appsScriptUrl: resolvedUrl,
-        autoSync: resolvedAutoSync,
-      },
-    };
-  });
-
-  const [session, setSession] = useState<AuthSession | null>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_SESSION_KEY);
-      return saved ? (JSON.parse(saved) as AuthSession) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [data, setData] = useState<AppData>(() => loadOperatorSeedData());
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncRetryNonce, setSyncRetryNonce] = useState(0);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -169,106 +204,329 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
+  const manualLogoutRef = useRef(false);
+  const credentialLoginInFlightRef = useRef(false);
   const hasLocalEditRef = useRef(false);
   const skipNextAutoPushRef = useRef(false);
   const isPushingRef = useRef(false);
-  const lastPullAtRef = useRef(0);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeWriteCountRef = useRef(0);
+  const pendingSnapshotPatchRef = useRef<ScopedFirestoreState | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const firebaseUserRef = useRef(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
 
-  const updateAppData = (updater: (prev: AppData) => AppData) => {
+  const notify = useCallback(
+    (type: 'success' | 'error' | 'info', title: string, description?: string) => {
+      const id = createId('toast');
+      setToasts((prev) => [...prev.slice(-3), {id, type, title, description}]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    [],
+  );
+
+  const activateSession = useCallback(
+    (nextSession: AuthSession, silent = false) => {
+      manualLogoutRef.current = false;
+      if (nextSession.role !== 'operator') {
+        skipNextAutoPushRef.current = true;
+        hasLocalEditRef.current = false;
+        setData((prev) => createEmptyScopedData(prev.settings));
+      } else {
+        const seeded = loadOperatorSeedData();
+        skipNextAutoPushRef.current = true;
+        setData((prev) => ({
+          ...seeded,
+          settings: {
+            ...seeded.settings,
+            ...prev.settings,
+            appsScriptUrl: seeded.settings.appsScriptUrl || prev.settings.appsScriptUrl,
+          },
+        }));
+      }
+      setSession(nextSession);
+      setActiveTab('dashboard');
+      setGuruTarget(null);
+      setRaportTarget(null);
+      if (!silent) {
+        notify('success', `Selamat datang, ${nextSession.nama}`);
+      }
+    },
+    [notify],
+  );
+
+  // Pantau status sinkronisasi akun Google secara senyap di latar belakang
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user || !user.emailVerified) {
+        if (!credentialLoginInFlightRef.current) {
+          setSession(null);
+        }
+        return;
+      }
+
+      if (credentialLoginInFlightRef.current) {
+        return;
+      }
+
+      const isAdminEmail =
+        (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      setAuthBusy(true);
+      try {
+        if (isAdminEmail) {
+          const seedSrc = loadOperatorSeedData();
+          await ensureDatabaseBootstrapped(user, seedSrc);
+        }
+        const boundSession = await resolveExistingBindingSession(user);
+        if (boundSession && !manualLogoutRef.current) {
+          activateSession(boundSession, true);
+        }
+        setSyncError(null);
+      } catch (err) {
+        const msg = formatFirestoreErrorMessage(err);
+        setSyncError(msg);
+        notify('error', 'Sinkronisasi awal bermasalah', msg);
+      } finally {
+        setAuthBusy(false);
+      }
+    });
+
+    return () => unsub();
+  }, [activateSession, notify]);
+
+  const applyPatchToState = useCallback((patch: ScopedFirestoreState) => {
+    skipNextAutoPushRef.current = true;
+    setData((prev) => {
+      const next: AppData = {
+        ...prev,
+        ...(patch.settings ? {settings: {...prev.settings, ...patch.settings}} : {}),
+        ...(patch.operatorUsers !== undefined ? {operatorUsers: patch.operatorUsers} : {}),
+        ...(patch.waliKelasList !== undefined ? {waliKelasList: patch.waliKelasList} : {}),
+        ...(patch.guruList !== undefined ? {guruList: patch.guruList} : {}),
+        ...(patch.students !== undefined ? {students: patch.students} : {}),
+        ...(patch.subjects !== undefined ? {subjects: patch.subjects} : {}),
+        ...(patch.assignments !== undefined ? {assignments: patch.assignments} : {}),
+        ...(patch.scores !== undefined ? {scores: patch.scores} : {}),
+        ...(patch.monthlyAttendance !== undefined
+          ? {monthlyAttendance: patch.monthlyAttendance}
+          : {}),
+        ...(patch.attendanceNotes !== undefined ? {attendanceNotes: patch.attendanceNotes} : {}),
+      };
+      dataRef.current = next;
+      return next;
+    });
+  }, []);
+
+  // Sinkronisasi Real-Time Firestore sesuai hak akses peran (Operator / Wali Kelas / Guru Mapel)
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !session) return;
+
+    const handleIncomingPatch = (patch: ScopedFirestoreState) => {
+      setSyncError(null);
+      if (activeWriteCountRef.current > 0) {
+        pendingSnapshotPatchRef.current = {
+          ...(pendingSnapshotPatchRef.current || {}),
+          ...patch,
+          ...(patch.settings
+            ? {
+                settings: {
+                  ...(pendingSnapshotPatchRef.current?.settings || {}),
+                  ...patch.settings,
+                },
+              }
+            : {}),
+        };
+        return;
+      }
+      applyPatchToState(patch);
+    };
+
+    const unsub = subscribeScopedFirestoreData(session, handleIncomingPatch, (err) => {
+      const msg = formatFirestoreErrorMessage(err);
+      setSyncError(msg);
+      notify('error', 'Gangguan sinkronisasi Firebase', msg);
+    });
+
+    return () => unsub();
+  }, [
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    session?.role,
+    session?.userId,
+    session?.jenjang,
+    session?.kelas,
+    syncRetryNonce,
+    applyPatchToState,
+    notify,
+  ]);
+
+  const enqueueFirestoreWrite = useCallback(
+    async (
+      prevSnapshot: AppData,
+      nextSnapshot: AppData,
+      activeSession: AuthSession,
+      uid: string,
+      errorTitle: string,
+    ): Promise<void> => {
+      activeWriteCountRef.current += 1;
+      const runTask = async () => {
+        try {
+          await commitAppDataDeltaToFirestore(prevSnapshot, nextSnapshot, activeSession, uid);
+          setSyncError(null);
+        } catch (err) {
+          const msg = formatFirestoreErrorMessage(err);
+          setSyncError(msg);
+          if (activeWriteCountRef.current <= 1) {
+            skipNextAutoPushRef.current = true;
+            hasLocalEditRef.current = false;
+            dataRef.current = prevSnapshot;
+            setData(prevSnapshot);
+            pendingSnapshotPatchRef.current = null;
+          }
+          notify('error', errorTitle, msg);
+          throw new Error(msg);
+        } finally {
+          activeWriteCountRef.current = Math.max(0, activeWriteCountRef.current - 1);
+          if (activeWriteCountRef.current === 0 && pendingSnapshotPatchRef.current) {
+            const buffered = pendingSnapshotPatchRef.current;
+            pendingSnapshotPatchRef.current = null;
+            applyPatchToState(buffered);
+          }
+        }
+      };
+
+      const chained = writeQueueRef.current.then(runTask, runTask);
+      writeQueueRef.current = chained.catch(() => undefined);
+      return chained;
+    },
+    [applyPatchToState, notify],
+  );
+
+  const updateAppData = async (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ): Promise<void> => {
+    const prev = dataRef.current;
+    const next = updater(prev);
     hasLocalEditRef.current = true;
-    setData(updater);
+    dataRef.current = next;
+    setData(next);
+
+    if (
+      sessionRef.current?.role === 'operator' &&
+      next.operatorUsers[0] &&
+      (next.operatorUsers[0].nama !== sessionRef.current.nama ||
+        next.operatorUsers[0].username !== sessionRef.current.username)
+    ) {
+      setSession((cur) =>
+        cur && cur.role === 'operator'
+          ? {
+              ...cur,
+              nama: next.operatorUsers[0].nama || cur.nama,
+              username: next.operatorUsers[0].username || cur.username,
+            }
+          : cur,
+      );
+    }
+
+    const activeUser = firebaseUserRef.current;
+    if (sessionRef.current && activeUser && activeUser.emailVerified) {
+      try {
+        await enqueueFirestoreWrite(
+          prev,
+          next,
+          sessionRef.current,
+          activeUser.uid,
+          'Gagal menyimpan perubahan ke server Firebase',
+        );
+      } catch (err) {
+        if (options?.rethrow) {
+          throw err;
+        }
+      }
+    }
   };
 
-  const replaceAppData = (next: AppData, skipAutoPush = false) => {
-    if (skipAutoPush) {
+  const replaceAppData = async (
+    next: AppData,
+    options?: {skipSpreadsheetPush?: boolean},
+  ): Promise<void> => {
+    const prev = dataRef.current;
+    if (options?.skipSpreadsheetPush) {
       skipNextAutoPushRef.current = true;
       hasLocalEditRef.current = false;
     } else {
       hasLocalEditRef.current = true;
     }
+    dataRef.current = next;
     setData(next);
-  };
 
-  const pullLatestFromSpreadsheet = async (force = false) => {
-    const endpoint = dataRef.current.settings.appsScriptUrl.trim();
-    const autoEnabled = dataRef.current.settings.autoSync !== false;
-    if (!endpoint || !autoEnabled) return;
-    if (hasLocalEditRef.current || isPushingRef.current) return;
-    const now = Date.now();
-    if (!force && now - lastPullAtRef.current < 10000) return;
-    lastPullAtRef.current = now;
-    try {
-      const pulled = await pullDataFromSpreadsheet(endpoint, dataRef.current, {skipIfEmpty: true});
-      if (hasLocalEditRef.current || isPushingRef.current) return;
-      skipNextAutoPushRef.current = true;
-      setData(pulled);
-    } catch {
-      // Abaikan jika perangkat sedang offline
+    const activeUser = firebaseUserRef.current;
+    if (sessionRef.current && activeUser && activeUser.emailVerified) {
+      await enqueueFirestoreWrite(
+        prev,
+        next,
+        sessionRef.current,
+        activeUser.uid,
+        'Gagal menyimpan pemulihan data ke server Firebase',
+      );
     }
   };
 
+  // Simpan cadangan lokal & link Spreadsheet hanya untuk Operator
   useEffect(() => {
+    if (session?.role !== 'operator') return;
     saveSyncConfig(data.settings.appsScriptUrl, data.settings.autoSync !== false);
     try {
       localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(data));
     } catch {
-      // Abaikan jika kuota browser penuh (konfigurasi URL tetap aman di radig_madita_sync_config)
+      // Abaikan jika kuota browser penuh
     }
-  }, [data]);
+  }, [data, session?.role]);
 
-  // Tarik konfigurasi publik (public/spreadsheet-config.json) & data terbaru saat aplikasi dibuka
+  // Muat URL Spreadsheet bawaan hanya jika appsScriptUrl masih kosong (tidak pernah menimpa data Firebase)
   useEffect(() => {
+    if (session?.role !== 'operator') return;
     let cancelled = false;
-    const bootstrapSync = async () => {
+    const bootstrapSpreadsheetUrl = async () => {
       const syncCfg = loadSyncConfig();
-      let endpoint = (dataRef.current.settings.appsScriptUrl || syncCfg.appsScriptUrl || '').trim();
-      let autoEnabled = dataRef.current.settings.autoSync !== false;
-
-      if (!endpoint) {
-        const publicCfg = await fetchPublicSpreadsheetConfig();
-        if (cancelled) return;
-        if (publicCfg && publicCfg.appsScriptUrl) {
-          endpoint = publicCfg.appsScriptUrl;
-          autoEnabled = publicCfg.autoSync;
-          saveSyncConfig(endpoint, autoEnabled);
-          skipNextAutoPushRef.current = true;
-          setData((prev) => ({
-            ...prev,
-            settings: {
-              ...prev.settings,
-              appsScriptUrl: endpoint,
-              autoSync: autoEnabled,
-            },
-          }));
-        }
-      }
-
-      if (!endpoint || !autoEnabled || cancelled) return;
-      lastPullAtRef.current = Date.now();
-      try {
-        const pulled = await pullDataFromSpreadsheet(endpoint, dataRef.current, {skipIfEmpty: true});
-        if (cancelled || hasLocalEditRef.current) return;
+      const endpoint = (dataRef.current.settings.appsScriptUrl || syncCfg.appsScriptUrl || '').trim();
+      if (endpoint) return;
+      const publicCfg = await fetchPublicSpreadsheetConfig();
+      if (cancelled) return;
+      if (publicCfg && publicCfg.appsScriptUrl) {
+        saveSyncConfig(publicCfg.appsScriptUrl, publicCfg.autoSync);
         skipNextAutoPushRef.current = true;
-        setData(pulled);
-      } catch {
-        // Jangan mengganggu tampilan awal jika offline atau endpoint belum siap
+        setData((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            appsScriptUrl: publicCfg.appsScriptUrl,
+            autoSync: publicCfg.autoSync,
+          },
+        }));
       }
     };
 
-    void bootstrapSync();
+    void bootstrapSpreadsheetUrl();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [session?.role]);
 
-  // Sinkron otomatis saat berpindah tab/aplikasi atau kembali membuka halaman di perangkat lain
+  // Sinkron otomatis satu arah (Aplikasi -> Google Spreadsheet) ketika ada perubahan lokal Operator
   useEffect(() => {
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void pullLatestFromSpreadsheet(false);
-      } else if (
+    if (session?.role !== 'operator') return;
+
+    const handleVisibilityOrHide = () => {
+      if (
         document.visibilityState === 'hidden' &&
         hasLocalEditRef.current &&
         dataRef.current.settings.appsScriptUrl.trim() &&
@@ -277,9 +535,11 @@ export default function App() {
         const snapshot = dataRef.current;
         hasLocalEditRef.current = false;
         isPushingRef.current = true;
-        void pushDataToSpreadsheet(snapshot.settings.appsScriptUrl.trim(), snapshot).finally(() => {
-          isPushingRef.current = false;
-        });
+        void pushDataToSpreadsheet(snapshot.settings.appsScriptUrl.trim(), snapshot).finally(
+          () => {
+            isPushingRef.current = false;
+          },
+        );
       }
     };
 
@@ -295,18 +555,16 @@ export default function App() {
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
     window.addEventListener('pagehide', handlePageHide);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, []);
+  }, [session?.role]);
 
-  // Kirim pembaruan (tambah, ubah, hapus) otomatis ke Spreadsheet (debounce 500ms)
   useEffect(() => {
+    if (session?.role !== 'operator') return;
     if (!hasLocalEditRef.current) return;
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
@@ -338,42 +596,112 @@ export default function App() {
     }, 500);
 
     return () => window.clearTimeout(timer);
-  }, [data]);
+  }, [data, session?.role]);
 
-  useEffect(() => {
+  const handleCredentialLogin = async (role: Role, username: string, password: string) => {
+    credentialLoginInFlightRef.current = true;
+    setAuthBusy(true);
     try {
-      if (session) {
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
-      } else {
-        localStorage.removeItem(STORAGE_SESSION_KEY);
+      let activeUser = auth.currentUser;
+      if (!activeUser || !activeUser.emailVerified) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch (popupErr: unknown) {
+          const code =
+            typeof popupErr === 'object' && popupErr && 'code' in popupErr
+              ? String((popupErr as {code?: unknown}).code || '')
+              : '';
+          if (code === 'auth/popup-blocked') {
+            throw new Error(
+              'Jendela masuk Google diblokir oleh browser. Jika membuka link dari WhatsApp, pilih "Buka di Chrome / Browser" lalu coba lagi.',
+            );
+          }
+          if (code === 'auth/unauthorized-domain') {
+            const host = typeof window !== 'undefined' ? window.location.hostname : '';
+            throw new Error(
+              `Domain "${host}" belum diizinkan pada Firebase Authentication. Hubungi Operator untuk menambahkan domain ini.`,
+            );
+          }
+          if (code === 'auth/network-request-failed') {
+            throw new Error(
+              'Koneksi internet terganggu saat menghubungkan sinkronisasi. Periksa jaringan Anda lalu coba lagi.',
+            );
+          }
+          throw new Error(
+            'Verifikasi akun Google diperlukan untuk menyinkronkan data madrasah. Izinkan jendela Google lalu coba masuk kembali.',
+          );
+        }
       }
-    } catch {
-      // Abaikan
-    }
-  }, [session]);
+      if (!activeUser || !activeUser.emailVerified) {
+        throw new Error('Akun Google belum terverifikasi. Silakan pilih akun Google yang aktif.');
+      }
 
-  const notify = (type: 'success' | 'error' | 'info', title: string, description?: string) => {
-    const id = createId('toast');
-    setToasts((prev) => [...prev.slice(-3), {id, type, title, description}]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+      setFirebaseUser(activeUser);
+      const isAdmin =
+        (activeUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      if (isAdmin) {
+        const seedSrc = loadOperatorSeedData();
+        await ensureDatabaseBootstrapped(activeUser, seedSrc);
+      }
+
+      const bound = await loginAndBindWithCredentials(activeUser, role, username, password);
+      activateSession(bound);
+    } finally {
+      credentialLoginInFlightRef.current = false;
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSwitchGoogleFromSettings = async () => {
+    credentialLoginInFlightRef.current = true;
+    setAuthBusy(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const nextUser = cred.user;
+      if (!nextUser || !nextUser.emailVerified) {
+        throw new Error('Akun Google yang dipilih belum terverifikasi.');
+      }
+
+      setFirebaseUser(nextUser);
+      const isAdmin =
+        (nextUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      if (isAdmin) {
+        await ensureDatabaseBootstrapped(nextUser, dataRef.current);
+      }
+
+      const activeOp = dataRef.current.operatorUsers[0] || {
+        username: sessionRef.current?.username || 'admin',
+        password: '123',
+      };
+      await loginAndBindWithCredentials(
+        nextUser,
+        'operator',
+        activeOp.username,
+        activeOp.password,
+      );
+      setSyncRetryNonce((n) => n + 1);
+      notify(
+        'success',
+        'Akun Google & Firebase sinkronisasi diperbarui',
+        nextUser.email ? `Terhubung ke ${nextUser.email}` : undefined,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengganti akun Google. Pastikan jendela pop-up diizinkan.';
+      notify('error', 'Penggantian akun Google dibatalkan', msg);
+    } finally {
+      credentialLoginInFlightRef.current = false;
+      setAuthBusy(false);
+    }
   };
 
   if (!session) {
     return (
       <>
-        <LoginView
-          data={data}
-          onLoginSuccess={(nextSession) => {
-            setSession(nextSession);
-            setActiveTab('dashboard');
-            setGuruTarget(null);
-            setRaportTarget(null);
-            notify('success', `Selamat datang, ${nextSession.nama}`);
-            void pullLatestFromSpreadsheet(true);
-          }}
-        />
+        <LoginView authBusy={authBusy} onCredentialLogin={handleCredentialLogin} />
         <ToastBanner
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -394,7 +722,7 @@ export default function App() {
         : 'Guru Mapel (Ula & Wustho)';
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#EAF3EE] via-[#F6FAF7] to-[#E6F1EB] text-slate-900 lg:flex print:block print:bg-white">
+    <div className="min-h-screen bg-[#F7F8F5] text-slate-900 lg:flex print:block print:bg-white">
       {/* Overlay Sidebar Mobile */}
       {mobileMenuOpen ? (
         <div
@@ -403,25 +731,33 @@ export default function App() {
         />
       ) : null}
 
-      {/* Sidebar Navigasi Gradasi Mewah (#063824 -> #0B5D3B + #C9A227 tanpa logo) */}
+      {/* Sidebar Navigasi Tenang & Rapi */}
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-[#052D1C] bg-gradient-to-b from-[#063824] via-[#0B5D3B] to-[#0D6A44] text-white shadow-lg transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`no-print fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-[#063420] bg-[#08442B] text-white transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex items-start justify-between border-b border-white/15 px-5 py-5">
-          <div>
-            <div className="text-base font-extrabold tracking-widest text-[#F5DC8E]">
-              RADIG-MADITA
-            </div>
-            <div className="mt-0.5 text-[11px] leading-snug font-semibold text-white/85">
-              RAPORT DIGITAL MADRASAH DINIYYAH TAKMILIYYAH
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <img
+              src={mascotEmblemImg}
+              alt="RADIG-MADITA"
+              referrerPolicy="no-referrer"
+              className="h-10 w-10 shrink-0 rounded-xl border border-[#E8C55A]/45 bg-[#F6F8F4] object-cover"
+            />
+            <div className="min-w-0">
+              <div className="font-display truncate text-lg font-bold tracking-wide text-[#F5DC8E]">
+                RADIG-MADITA
+              </div>
+              <div className="truncate text-[11px] font-medium text-emerald-100/75">
+                Madrasah Diniyah Takmiliyah
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 lg:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 lg:hidden"
             aria-label="Tutup menu"
           >
             <X className="h-5 w-5" />
@@ -439,10 +775,10 @@ export default function App() {
                   setActiveTab(item.id);
                   setMobileMenuOpen(false);
                 }}
-                className={`flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left text-sm font-medium transition-all whitespace-nowrap ${
+                className={`flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left text-sm transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-gradient-to-r from-[#C9A227] to-[#E3BF4E] font-bold text-[#063824] shadow-xs'
-                    : 'text-white/85 hover:bg-white/10 hover:text-white'
+                    ? 'bg-[#E9C966] font-semibold text-[#063824]'
+                    : 'font-medium text-white/85 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 {item.icon}
@@ -452,25 +788,17 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-white/15 p-4">
-          <div className="rounded-xl border border-white/15 bg-black/20 p-3">
-            <p className="truncate text-xs font-bold text-[#F6DFA0]">{session.nama}</p>
+        <div className="border-t border-white/10 p-4">
+          <div className="rounded-xl border border-white/10 bg-black/15 p-3.5">
+            <p className="truncate text-xs font-semibold text-[#F6DFA0]">{session.nama}</p>
             <p className="mt-0.5 text-[11px] text-white/75">{roleDisplay}</p>
-            <button
-              type="button"
-              onClick={() => setConfirmLogout(true)}
-              className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600/80"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Keluar Akun
-            </button>
           </div>
         </div>
       </aside>
 
       {/* Area Konten Utama */}
       <div className="flex min-w-0 flex-1 flex-col print:block">
-        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 py-3.5 backdrop-blur-xs sm:px-6">
+        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 py-3.5 backdrop-blur-xs sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -481,7 +809,7 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <h1 className="truncate text-base font-bold text-[#0B5D3B] sm:text-lg">
+              <h1 className="font-display truncate text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
                 {currentTabItem.label}
               </h1>
               <p className="truncate text-xs text-slate-500">
@@ -491,14 +819,14 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span className="hidden text-xs font-medium text-slate-600 sm:inline">
               {session.nama}
             </span>
             <button
               type="button"
               onClick={() => setConfirmLogout(true)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Keluar</span>
@@ -507,11 +835,42 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 print:max-w-none print:p-0">
+          {syncError ? (
+            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <div>
+                  <p className="font-bold">Gangguan Sinkronisasi Firebase</p>
+                  <p className="mt-0.5 leading-relaxed">{syncError}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncError(null);
+                    setSyncRetryNonce((n) => n + 1);
+                  }}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-red-700 px-3 py-1.5 font-semibold text-white hover:bg-red-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Coba Hubungkan Ulang
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncError(null)}
+                  className="inline-flex min-h-[34px] items-center rounded-lg border border-red-200 bg-white px-2.5 py-1.5 font-semibold text-red-700 hover:bg-red-100"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {resolvedTab === 'dashboard' ? (
             <DashboardOverview
               data={data}
               session={session}
-              onNavigate={(tab) => setActiveTab(tab)}
               onSelectGuruAssignment={(target) => {
                 setGuruTarget(target);
                 setActiveTab('input_nilai');
@@ -582,6 +941,9 @@ export default function App() {
           {resolvedTab === 'pengaturan' ? (
             <PengaturanSpreadsheetView
               data={data}
+              firebaseUser={firebaseUser}
+              authBusy={authBusy}
+              onSwitchGoogleAccount={handleSwitchGoogleFromSettings}
               onUpdateData={updateAppData}
               onReplaceAllData={replaceAppData}
               onNotify={notify}
@@ -598,7 +960,11 @@ export default function App() {
         danger={false}
         onConfirm={() => {
           setConfirmLogout(false);
+          manualLogoutRef.current = true;
           setSession(null);
+          if (firebaseUser) {
+            void clearUserBinding(firebaseUser.uid);
+          }
         }}
         onCancel={() => setConfirmLogout(false)}
       />

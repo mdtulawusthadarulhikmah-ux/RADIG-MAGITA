@@ -8,13 +8,23 @@ import {
   TemplateEntityKind,
 } from '../utils/excelTemplate';
 
+export interface ImportSummaryResult {
+  added: number;
+  updated: number;
+  skipped: number;
+  message?: string;
+  error?: string;
+}
+
 interface TemplateImportModalProps {
   open: boolean;
   kind: TemplateEntityKind;
   customRows?: (string | number)[][];
   customFileSuffix?: string;
   onClose: () => void;
-  onImportRows: (rows: Record<string, string>[]) => {added: number; updated: number; skipped: number; message?: string};
+  onImportRows: (
+    rows: Record<string, string>[],
+  ) => ImportSummaryResult | Promise<ImportSummaryResult>;
 }
 
 export function TemplateImportModal({
@@ -42,13 +52,24 @@ export function TemplateImportModal({
     try {
       const rows = await parseSpreadsheetFile(file);
       if (rows.length === 0) {
-        setErrorText('File kosong atau header kolom tidak terbaca. Pastikan menggunakan format template.');
-      } else {
-        const res = onImportRows(rows);
-        setResultText(
-          res.message ||
-            `Berhasil memproses ${rows.length} baris (${res.added} ditambah, ${res.updated} diperbarui, ${res.skipped} dilewati).`,
+        setErrorText(
+          'File kosong atau baris header kolom tidak terbaca. Pastikan menggunakan format template.',
         );
+      } else {
+        const res = await onImportRows(rows);
+        if (res.error) {
+          setErrorText(res.error);
+        } else if (res.added === 0 && res.updated === 0 && res.skipped > 0) {
+          setErrorText(
+            res.message ||
+              `Semua ${res.skipped} baris dilewati karena kolom wajib tidak sesuai atau tidak cocok dengan master data.`,
+          );
+        } else {
+          setResultText(
+            res.message ||
+              `Berhasil memproses ${rows.length} baris (${res.added} ditambah, ${res.updated} diperbarui, ${res.skipped} dilewati).`,
+          );
+        }
       }
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'Gagal membaca file Excel/CSV.');
@@ -124,7 +145,7 @@ export function TemplateImportModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv"
+              accept=".xlsx,.xls,.csv,.tsv"
               onChange={handleFileChange}
               className="hidden"
               id={`upload-template-${kind}`}
@@ -134,7 +155,7 @@ export function TemplateImportModal({
               className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
             >
               <Upload className="h-4 w-4" />
-              {importing ? 'Memproses File...' : 'Pilih File Excel / CSV untuk Diimpor'}
+              {importing ? 'Memproses & Menyimpan...' : 'Pilih File Excel / CSV untuk Diimpor'}
             </label>
             <p className="mt-2 text-xs text-slate-500">Mendukung format .xlsx, .xls, dan .csv</p>
           </div>

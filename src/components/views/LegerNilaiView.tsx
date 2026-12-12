@@ -1,5 +1,5 @@
 import {Download, Printer} from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import * as XLSX from 'xlsx';
 import {AppData, AuthSession, Jenjang, Semester} from '../../types/madita';
 import {
@@ -21,13 +21,49 @@ export function LegerNilaiView({
   onOpenRaportStudent,
   onNotify,
 }: LegerNilaiViewProps) {
+  const isGuru = session.role === 'guru_mapel';
+  const myAssignments = useMemo(
+    () => (isGuru ? data.assignments.filter((a) => a.guruId === session.userId) : []),
+    [isGuru, data.assignments, session.userId],
+  );
+
   const [jenjang, setJenjang] = useState<Jenjang>(
-    session.role === 'wali_kelas' && session.jenjang ? session.jenjang : 'Ula',
+    session.role === 'wali_kelas' && session.jenjang
+      ? session.jenjang
+      : myAssignments[0]?.jenjang || 'Ula',
   );
   const [kelas, setKelas] = useState<number>(
-    session.role === 'wali_kelas' && session.kelas ? session.kelas : 1,
+    session.role === 'wali_kelas' && session.kelas
+      ? session.kelas
+      : myAssignments[0]?.kelas || 1,
   );
   const [semester, setSemester] = useState<Semester>(data.settings.semesterAktif);
+
+  const allowedJenjangList = useMemo<Jenjang[]>(() => {
+    if (!isGuru) return ['Ula', 'Wustho'];
+    const list = Array.from(new Set(myAssignments.map((a) => a.jenjang)));
+    return list.length > 0 ? list : ['Ula'];
+  }, [isGuru, myAssignments]);
+
+  const allowedKelasList = useMemo<number[]>(() => {
+    if (!isGuru) return getAvailableKelas(jenjang);
+    const list = Array.from(
+      new Set(myAssignments.filter((a) => a.jenjang === jenjang).map((a) => a.kelas)),
+    ).sort((a, b) => a - b);
+    return list.length > 0 ? list : [1];
+  }, [isGuru, myAssignments, jenjang]);
+
+  useEffect(() => {
+    if (isGuru && myAssignments.length > 0) {
+      if (!allowedJenjangList.includes(jenjang)) {
+        const nextJ = allowedJenjangList[0];
+        setJenjang(nextJ);
+        setKelas(myAssignments.find((a) => a.jenjang === nextJ)?.kelas ?? 1);
+      } else if (!allowedKelasList.includes(kelas)) {
+        setKelas(allowedKelasList[0]);
+      }
+    }
+  }, [isGuru, myAssignments, allowedJenjangList, allowedKelasList, jenjang, kelas]);
 
   const studentsInClass = useMemo(
     () =>
@@ -39,14 +75,14 @@ export function LegerNilaiView({
 
   const subjectsInClass = useMemo(() => {
     const all = data.subjects.filter((m) => m.jenjang === jenjang && m.kelas === kelas);
-    if (session.role !== 'guru_mapel') return all;
+    if (!isGuru) return all;
     const assignedIds = new Set(
-      data.assignments
-        .filter((a) => a.guruId === session.userId && a.jenjang === jenjang && a.kelas === kelas)
+      myAssignments
+        .filter((a) => a.jenjang === jenjang && a.kelas === kelas)
         .map((a) => a.mapelId),
     );
-    return assignedIds.size > 0 ? all.filter((m) => assignedIds.has(m.id)) : all;
-  }, [data.subjects, data.assignments, jenjang, kelas, session.role, session.userId]);
+    return all.filter((m) => assignedIds.has(m.id));
+  }, [data.subjects, myAssignments, jenjang, kelas, isGuru]);
 
   const summaries = useMemo(
     () => computeStudentSummaries(data, semester, data.settings.tahunAjaran),
@@ -55,26 +91,30 @@ export function LegerNilaiView({
 
   const sortedStudents = useMemo(
     () =>
-      [...studentsInClass].sort(
-        (a, b) => (summaries[b.id]?.jumlahNilai ?? 0) - (summaries[a.id]?.jumlahNilai ?? 0),
-      ),
-    [studentsInClass, summaries],
+      isGuru
+        ? studentsInClass
+        : [...studentsInClass].sort(
+            (a, b) => (summaries[b.id]?.jumlahNilai ?? 0) - (summaries[a.id]?.jumlahNilai ?? 0),
+          ),
+    [isGuru, studentsInClass, summaries],
   );
 
   const handleExportExcel = () => {
     try {
-      const headers = [
-        'NIS',
-        'Nama Santri',
-        ...subjectsInClass.map((m) => m.nama),
-        'Jumlah Nilai',
-        'Rata-rata',
-        'Peringkat Kelas',
-        'Peringkat Marhalah',
-        'Sakit',
-        'Izin',
-        'Alpa',
-      ];
+      const headers = isGuru
+        ? ['NIS', 'Nama Santri', ...subjectsInClass.map((m) => m.nama), 'Sakit', 'Izin', 'Alpa']
+        : [
+            'NIS',
+            'Nama Santri',
+            ...subjectsInClass.map((m) => m.nama),
+            'Jumlah Nilai',
+            'Rata-rata',
+            'Peringkat Kelas',
+            'Peringkat Marhalah',
+            'Sakit',
+            'Izin',
+            'Alpa',
+          ];
 
       const rows = sortedStudents.map((st) => {
         const sum = summaries[st.id];
@@ -89,6 +129,9 @@ export function LegerNilaiView({
           );
           return sc ? sc.nilaiAkhir : '-';
         });
+        if (isGuru) {
+          return [st.nis, st.nama, ...mapelScores, att.sakit, att.izin, att.alpa];
+        }
         return [
           st.nis,
           st.nama,
@@ -135,8 +178,11 @@ export function LegerNilaiView({
               }}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium disabled:opacity-60"
             >
-              <option value="Ula">MDT. Ula (1–6)</option>
-              <option value="Wustho">MDT. Wustho (1–3)</option>
+              {allowedJenjangList.map((j) => (
+                <option key={j} value={j}>
+                  MDT. {j} ({j === 'Ula' ? '1–6' : '1–3'})
+                </option>
+              ))}
             </select>
           </div>
 
@@ -148,7 +194,7 @@ export function LegerNilaiView({
               onChange={(e) => setKelas(Number(e.target.value))}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium disabled:opacity-60"
             >
-              {getAvailableKelas(jenjang).map((k) => (
+              {allowedKelasList.map((k) => (
                 <option key={k} value={k}>
                   Kelas {k}
                 </option>
@@ -182,10 +228,10 @@ export function LegerNilaiView({
 
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] text-left text-xs sm:text-sm">
+          <table className="w-full min-w-[700px] text-left text-xs sm:text-sm">
             <thead className="border-b border-slate-200 bg-[#0B5D3B]/5 text-xs font-semibold text-slate-700">
               <tr>
-                <th className="px-3 py-3 text-center">Rank</th>
+                {!isGuru ? <th className="px-3 py-3 text-center">Rank</th> : null}
                 <th className="px-3 py-3">NIS</th>
                 <th className="min-w-[180px] px-3 py-3">Nama Santri</th>
                 {subjectsInClass.map((mp) => (
@@ -193,10 +239,14 @@ export function LegerNilaiView({
                     {mp.nama}
                   </th>
                 ))}
-                <th className="px-3 py-3 text-center">Jumlah</th>
-                <th className="px-3 py-3 text-center">Rata²</th>
+                {!isGuru ? (
+                  <>
+                    <th className="px-3 py-3 text-center">Jumlah</th>
+                    <th className="px-3 py-3 text-center">Rata²</th>
+                  </>
+                ) : null}
                 <th className="px-3 py-3 text-center">S/I/A</th>
-                {session.role !== 'guru_mapel' && onOpenRaportStudent ? (
+                {!isGuru && onOpenRaportStudent ? (
                   <th className="px-3 py-3 text-right">Raport</th>
                 ) : null}
               </tr>
@@ -205,10 +255,12 @@ export function LegerNilaiView({
               {sortedStudents.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={subjectsInClass.length + 7}
+                    colSpan={subjectsInClass.length + (isGuru ? 4 : 7)}
                     className="px-4 py-10 text-center text-sm text-slate-500"
                   >
-                    Belum ada santri di MDT. {jenjang} Kelas {kelas}.
+                    {isGuru && myAssignments.length === 0
+                      ? 'Belum ada penugasan mata pelajaran untuk akun Anda.'
+                      : `Belum ada santri di MDT. ${jenjang} Kelas ${kelas}.`}
                   </td>
                 </tr>
               ) : (
@@ -222,9 +274,11 @@ export function LegerNilaiView({
                   );
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/70">
-                      <td className="font-mono-tabular px-3 py-3 text-center font-bold text-[#0B5D3B]">
-                        #{sum?.peringkatKelas ?? '-'}
-                      </td>
+                      {!isGuru ? (
+                        <td className="font-mono-tabular px-3 py-3 text-center font-bold text-[#0B5D3B]">
+                          #{sum?.peringkatKelas ?? '-'}
+                        </td>
+                      ) : null}
                       <td className="font-mono-tabular px-3 py-3 text-xs text-slate-500">
                         {st.nis}
                       </td>
@@ -249,16 +303,20 @@ export function LegerNilaiView({
                           </td>
                         );
                       })}
-                      <td className="font-mono-tabular px-3 py-3 text-center font-bold text-slate-900">
-                        {sum?.jumlahNilai ?? 0}
-                      </td>
-                      <td className="font-mono-tabular px-3 py-3 text-center font-semibold text-slate-700">
-                        {sum?.rataRata ?? 0}
-                      </td>
+                      {!isGuru ? (
+                        <>
+                          <td className="font-mono-tabular px-3 py-3 text-center font-bold text-slate-900">
+                            {sum?.jumlahNilai ?? 0}
+                          </td>
+                          <td className="font-mono-tabular px-3 py-3 text-center font-semibold text-slate-700">
+                            {sum?.rataRata ?? 0}
+                          </td>
+                        </>
+                      ) : null}
                       <td className="font-mono-tabular px-3 py-3 text-center text-xs text-slate-600">
                         {att.sakit}/{att.izin}/{att.alpa}
                       </td>
-                      {session.role !== 'guru_mapel' && onOpenRaportStudent ? (
+                      {!isGuru && onOpenRaportStudent ? (
                         <td className="px-3 py-3 text-right">
                           <button
                             type="button"

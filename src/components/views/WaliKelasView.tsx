@@ -1,15 +1,18 @@
-import {Pencil, Trash2, X} from 'lucide-react';
+import {Pencil, RotateCcw, Trash2, X} from 'lucide-react';
 import {FormEvent, useMemo, useState} from 'react';
 import {AppData, Jenjang, WaliKelas} from '../../types/madita';
-import {normalizeJenjang, pickField} from '../../utils/excelTemplate';
+import {normalizeJenjang, parseKelasNumber, pickField} from '../../utils/excelTemplate';
 import {createId, getAvailableKelas} from '../../utils/raportHelpers';
 import {ConfirmModal} from '../ConfirmModal';
 import {MasterCrudToolbar} from '../MasterCrudToolbar';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface WaliKelasViewProps {
   data: AppData;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -50,7 +53,7 @@ export function WaliKelasView({data, onUpdateData, onNotify}: WaliKelasViewProps
     });
   }, [data.waliKelasList, search, filterJenjang, filterKelas]);
 
-  const handleSave = (e: FormEvent) => {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     const uname = form.username.trim();
     if (!form.nama.trim() || !uname || !form.password.trim()) {
@@ -62,11 +65,32 @@ export function WaliKelasView({data, onUpdateData, onNotify}: WaliKelasViewProps
       return;
     }
 
+    const lowerUname = uname.toLowerCase();
     const dupUname = data.waliKelasList.find(
-      (w) => w.username.toLowerCase() === uname.toLowerCase() && w.id !== form.id,
+      (w) => w.username.toLowerCase() === lowerUname && w.id !== form.id,
     );
     if (dupUname) {
-      onNotify('error', 'Username sudah digunakan', `Username "${uname}" sudah dipakai.`);
+      onNotify('error', 'Username sudah digunakan', `Username "${uname}" sudah dipakai wali kelas lain.`);
+      return;
+    }
+
+    const guruConflict = data.guruList.find((g) => g.username.toLowerCase() === lowerUname);
+    if (guruConflict) {
+      onNotify(
+        'error',
+        'Akun Wali Kelas & Guru Harus Terpisah',
+        `Username "${uname}" sudah dipakai akun Guru Mapel (${guruConflict.nama}). Guru yang menjadi Wali Kelas wajib menggunakan username & password berbeda untuk login Wali Kelas.`,
+      );
+      return;
+    }
+
+    const opConflict = data.operatorUsers.find((o) => o.username.toLowerCase() === lowerUname);
+    if (opConflict) {
+      onNotify(
+        'error',
+        'Username tidak tersedia',
+        `Username "${uname}" tidak dapat digunakan. Silakan pilih username lain.`,
+      );
       return;
     }
 
@@ -82,83 +106,159 @@ export function WaliKelasView({data, onUpdateData, onNotify}: WaliKelasViewProps
       return;
     }
 
-    onUpdateData((prev) => {
-      const payload: WaliKelas = {
-        id: form.id || createId('wk'),
-        nama: form.nama.trim(),
-        nip: form.nip.trim(),
-        nik: form.nik.trim(),
-        username: uname,
-        password: form.password.trim(),
-        jenjang: form.jenjang,
-        kelas: form.kelas,
-        noHp: form.noHp.trim(),
-      };
-      const exists = prev.waliKelasList.some((w) => w.id === payload.id);
-      return {
-        ...prev,
-        waliKelasList: exists
-          ? prev.waliKelasList.map((w) => (w.id === payload.id ? payload : w))
-          : [...prev.waliKelasList, payload],
-      };
-    });
+    try {
+      await onUpdateData(
+        (prev) => {
+          const payload: WaliKelas = {
+            id: form.id || createId('wk'),
+            nama: form.nama.trim(),
+            nip: form.nip.trim(),
+            nik: form.nik.trim(),
+            username: uname,
+            password: form.password.trim(),
+            jenjang: form.jenjang,
+            kelas: form.kelas,
+            noHp: form.noHp.trim(),
+          };
+          const exists = prev.waliKelasList.some((w) => w.id === payload.id);
+          return {
+            ...prev,
+            waliKelasList: exists
+              ? prev.waliKelasList.map((w) => (w.id === payload.id ? payload : w))
+              : [...prev.waliKelasList, payload],
+          };
+        },
+        {rethrow: true},
+      );
 
-    onNotify('success', form.id ? 'Data Wali Kelas diperbarui' : 'Wali Kelas ditambahkan', form.nama);
-    setFormOpen(false);
+      onNotify('success', form.id ? 'Data Wali Kelas diperbarui' : 'Wali Kelas ditambahkan', form.nama);
+      setFormOpen(false);
+    } catch {
+      // Notifikasi error sudah ditangani sinkronisasi Firebase
+    }
   };
 
-  const handleDeleteConfirmed = () => {
+  const handleDeleteConfirmed = async () => {
     if (!confirmDelete) return;
+    const count = confirmDelete.ids.length;
     const targetSet = new Set(confirmDelete.ids);
-    onUpdateData((prev) => ({
-      ...prev,
-      waliKelasList: prev.waliKelasList.filter((w) => !targetSet.has(w.id)),
-    }));
-    setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
-    onNotify('success', 'Wali Kelas dihapus', `${confirmDelete.ids.length} akun wali kelas dihapus.`);
-    setConfirmDelete(null);
+    try {
+      await onUpdateData(
+        (prev) => ({
+          ...prev,
+          waliKelasList: prev.waliKelasList.filter((w) => !targetSet.has(w.id)),
+        }),
+        {rethrow: true},
+      );
+      setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
+      onNotify('success', 'Wali Kelas dihapus', `${count} akun wali kelas dihapus.`);
+      setConfirmDelete(null);
+    } catch {
+      // Pertahankan modal konfirmasi bila gagal menyimpan ke server
+    }
   };
 
-  const handleImportRows = (rows: Record<string, string>[]) => {
+  const handleImportRows = async (rows: Record<string, string>[]): Promise<ImportSummaryResult> => {
     let added = 0;
     let updated = 0;
     let skipped = 0;
 
-    onUpdateData((prev) => {
-      const list = [...prev.waliKelasList];
-      for (const row of rows) {
-        const nama = pickField(row, ['nama lengkap & gelar', 'nama_lengkap', 'nama']);
-        const username = pickField(row, ['username']).replace(/\s+/g, '');
-        const password = pickField(row, ['password']) || '123456';
-        if (!nama || !username) {
-          skipped++;
-          continue;
-        }
-        const nip = pickField(row, ['nip', 'nuptk']);
-        const nik = pickField(row, ['nik']);
-        const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang']));
-        const maxK = jenjang === 'Wustho' ? 3 : 6;
-        const kelas = Math.min(maxK, Math.max(1, Number(pickField(row, ['kelas'])) || 1));
-        const noHp = pickField(row, ['no hp', 'no_hp', 'hp']);
+    try {
+      await onUpdateData(
+        (prev) => {
+          const list = [...prev.waliKelasList];
+          const reservedLower = new Set([
+            ...prev.guruList.map((g) => g.username.trim().toLowerCase()),
+            ...prev.operatorUsers.map((o) => o.username.trim().toLowerCase()),
+          ]);
 
-        const idx = list.findIndex(
-          (w) =>
-            w.username.toLowerCase() === username.toLowerCase() ||
-            (w.jenjang === jenjang && w.kelas === kelas),
-        );
-        if (idx >= 0) {
-          list[idx] = {...list[idx], nama, nip, nik, username, password, jenjang, kelas, noHp};
-          updated++;
-        } else {
-          list.push({id: createId('wk'), nama, nip, nik, username, password, jenjang, kelas, noHp});
-          added++;
-        }
-      }
-      return {...prev, waliKelasList: list};
-    });
+          for (const row of rows) {
+            const nama = pickField(row, [
+              'nama lengkap & gelar',
+              'nama lengkap',
+              'nama_lengkap',
+              'nama wali',
+              'nama',
+            ]).trim();
+            if (!nama) {
+              skipped++;
+              continue;
+            }
 
-    onNotify('success', 'Impor Wali Kelas Selesai', `${added} ditambah, ${updated} diperbarui.`);
-    return {added, updated, skipped};
+            const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang', 'tingkat']));
+            const kelas = parseKelasNumber(pickField(row, ['kelas', 'kls']), jenjang);
+            const byClassIdx = list.findIndex((w) => w.jenjang === jenjang && w.kelas === kelas);
+
+            let username = pickField(row, ['username', 'user', 'id login']).replace(/\s+/g, '');
+            const password = pickField(row, ['password', 'sandi', 'pass']).trim() || '123456';
+
+            if (!username) {
+              const existingClassUname =
+                byClassIdx >= 0 ? list[byClassIdx].username.trim() : '';
+              if (existingClassUname && !reservedLower.has(existingClassUname.toLowerCase())) {
+                username = existingClassUname;
+              } else {
+                const base = `wali.${jenjang.toLowerCase()}${kelas}`;
+                username = base;
+                let n = 2;
+                while (
+                  reservedLower.has(username.toLowerCase()) ||
+                  list.some((w) => w.username.toLowerCase() === username.toLowerCase())
+                ) {
+                  username = `${base}${n++}`;
+                }
+              }
+            }
+
+            if (reservedLower.has(username.toLowerCase())) {
+              skipped++;
+              continue;
+            }
+
+            const byUsernameIdx = list.findIndex(
+              (w) => w.username.toLowerCase() === username.toLowerCase(),
+            );
+            if (byUsernameIdx >= 0 && byClassIdx >= 0 && byUsernameIdx !== byClassIdx) {
+              skipped++;
+              continue;
+            }
+
+            const nip = pickField(row, ['nip', 'nuptk']).trim();
+            const nik = pickField(row, ['nik']).trim();
+            const noHp = pickField(row, ['no hp', 'no_hp', 'hp', 'telepon', 'wa']).trim();
+
+            const idx = byUsernameIdx >= 0 ? byUsernameIdx : byClassIdx;
+            if (idx >= 0) {
+              list[idx] = {...list[idx], nama, nip, nik, username, password, jenjang, kelas, noHp};
+              updated++;
+            } else {
+              list.push({id: createId('wk'), nama, nip, nik, username, password, jenjang, kelas, noHp});
+              added++;
+            }
+          }
+          return {...prev, waliKelasList: list};
+        },
+        {rethrow: true},
+      );
+
+      onNotify('success', 'Impor Wali Kelas Selesai', `${added} ditambah, ${updated} diperbarui.`);
+      return {
+        added,
+        updated,
+        skipped,
+        message:
+          skipped > 0
+            ? `Selesai: ${added} ditambah, ${updated} diperbarui, ${skipped} dilewati (kolom wajib kosong atau username bentrok dengan Guru Mapel/Wali lain/Operator).`
+            : undefined,
+      };
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data wali kelas ke database.',
+      };
+    }
   };
 
   const allSelected = filtered.length > 0 && filtered.every((w) => selectedIds.includes(w.id));
@@ -255,6 +355,34 @@ export function WaliKelasView({data, onUpdateData, onNotify}: WaliKelasViewProps
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await onUpdateData(
+                                (prev) => ({
+                                  ...prev,
+                                  waliKelasList: prev.waliKelasList.map((item) =>
+                                    item.id === w.id ? {...item, password: '123'} : item,
+                                  ),
+                                }),
+                                {rethrow: true},
+                              );
+                              onNotify(
+                                'success',
+                                `Password ${w.nama} direset`,
+                                `Username: ${w.username} · Password baru: 123`,
+                              );
+                            } catch {
+                              // Error ditampilkan oleh handler sinkronisasi
+                            }
+                          }}
+                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+                          title="Reset Password ke 123"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reset
+                        </button>
                         <button
                           type="button"
                           onClick={() => {

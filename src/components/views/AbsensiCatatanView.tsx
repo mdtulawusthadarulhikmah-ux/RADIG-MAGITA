@@ -9,7 +9,7 @@ import {
   MonthlyAttendance,
   Semester,
 } from '../../types/madita';
-import {pickField} from '../../utils/excelTemplate';
+import {normalizeCompareText, parseNumberSafe, pickField} from '../../utils/excelTemplate';
 import {
   calculateAttendanceStats,
   createId,
@@ -18,30 +18,39 @@ import {
   getStudentAttendanceSummary,
   SEMESTER_MONTHS,
 } from '../../utils/raportHelpers';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface AbsensiCatatanViewProps {
   data: AppData;
   session: AuthSession;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 interface DraftMonthly {
-  sakit: number;
-  izin: number;
-  alpa: number;
+  sakit: string;
+  izin: string;
+  alpa: string;
 }
 
 interface DraftSemesterNote {
-  sakit: number;
-  izin: number;
-  alpa: number;
+  sakit: string;
+  izin: string;
+  alpa: string;
   sikapSpiritual: string;
   sikapSosial: string;
   catatanWali: string;
   keputusanNaik: string;
 }
+
+const parseDaysNum = (raw: string): number => {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(366, Math.max(0, Math.round(n)));
+};
 
 export function AbsensiCatatanView({
   data,
@@ -49,11 +58,24 @@ export function AbsensiCatatanView({
   onUpdateData,
   onNotify,
 }: AbsensiCatatanViewProps) {
+  const isGuru = session.role === 'guru_mapel';
+  const isOperator = session.role === 'operator';
+  const canEditSemesterNotes = session.role === 'operator' || session.role === 'wali_kelas';
+
+  const myAssignments = useMemo(
+    () => (isGuru ? data.assignments.filter((a) => a.guruId === session.userId) : []),
+    [isGuru, data.assignments, session.userId],
+  );
+
   const [jenjang, setJenjang] = useState<Jenjang>(
-    session.role === 'wali_kelas' && session.jenjang ? session.jenjang : 'Ula',
+    session.role === 'wali_kelas' && session.jenjang
+      ? session.jenjang
+      : myAssignments[0]?.jenjang || 'Ula',
   );
   const [kelas, setKelas] = useState<number>(
-    session.role === 'wali_kelas' && session.kelas ? session.kelas : 1,
+    session.role === 'wali_kelas' && session.kelas
+      ? session.kelas
+      : myAssignments[0]?.kelas || 1,
   );
   const [semester, setSemester] = useState<Semester>(data.settings.semesterAktif);
   const [selectedMonth, setSelectedMonth] = useState<string>(
@@ -63,15 +85,41 @@ export function AbsensiCatatanView({
   const [monthlyDrafts, setMonthlyDrafts] = useState<Record<string, DraftMonthly>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, DraftSemesterNote>>({});
   const [templateOpen, setTemplateOpen] = useState(false);
-  const [hariEfektifInput, setHariEfektifInput] = useState<number>(() =>
-    getHariEfektif(data, data.settings.semesterAktif),
+  const [hariEfektifInput, setHariEfektifInput] = useState<string>(() =>
+    String(getHariEfektif(data, data.settings.semesterAktif)),
   );
 
   const monthsInSemester = SEMESTER_MONTHS[semester];
   const isRekapMode = selectedMonth === 'REKAP';
 
+  const allowedJenjangList = useMemo<Jenjang[]>(() => {
+    if (!isGuru) return ['Ula', 'Wustho'];
+    const list = Array.from(new Set(myAssignments.map((a) => a.jenjang)));
+    return list.length > 0 ? list : ['Ula'];
+  }, [isGuru, myAssignments]);
+
+  const allowedKelasList = useMemo<number[]>(() => {
+    if (!isGuru) return getAvailableKelas(jenjang);
+    const list = Array.from(
+      new Set(myAssignments.filter((a) => a.jenjang === jenjang).map((a) => a.kelas)),
+    ).sort((a, b) => a - b);
+    return list.length > 0 ? list : [1];
+  }, [isGuru, myAssignments, jenjang]);
+
   useEffect(() => {
-    setHariEfektifInput(getHariEfektif(data, semester));
+    if (isGuru && myAssignments.length > 0) {
+      if (!allowedJenjangList.includes(jenjang)) {
+        const nextJ = allowedJenjangList[0];
+        setJenjang(nextJ);
+        setKelas(myAssignments.find((a) => a.jenjang === nextJ)?.kelas ?? 1);
+      } else if (!allowedKelasList.includes(kelas)) {
+        setKelas(allowedKelasList[0]);
+      }
+    }
+  }, [isGuru, myAssignments, allowedJenjangList, allowedKelasList, jenjang, kelas]);
+
+  useEffect(() => {
+    setHariEfektifInput(String(getHariEfektif(data, semester)));
   }, [data, semester]);
 
   // Pastikan pilihan bulan valid saat semester berpindah
@@ -104,9 +152,9 @@ export function AbsensiCatatanView({
             m.bulan === selectedMonth,
         );
         nextMonthly[st.id] = {
-          sakit: rec?.sakit ?? 0,
-          izin: rec?.izin ?? 0,
-          alpa: rec?.alpa ?? 0,
+          sakit: rec ? String(rec.sakit) : '',
+          izin: rec ? String(rec.izin) : '',
+          alpa: rec ? String(rec.alpa) : '',
         };
       }
 
@@ -119,9 +167,9 @@ export function AbsensiCatatanView({
       const sum = getStudentAttendanceSummary(data, st.id, semester, data.settings.tahunAjaran);
 
       nextNotes[st.id] = {
-        sakit: sum.sakit,
-        izin: sum.izin,
-        alpa: sum.alpa,
+        sakit: existing || sum.hasMonthly ? String(sum.sakit) : '',
+        izin: existing || sum.hasMonthly ? String(sum.izin) : '',
+        alpa: existing || sum.hasMonthly ? String(sum.alpa) : '',
         sikapSpiritual: existing?.sikapSpiritual ?? 'Baik',
         sikapSosial: existing?.sikapSosial ?? 'Baik',
         catatanWali: existing?.catatanWali ?? '',
@@ -141,33 +189,39 @@ export function AbsensiCatatanView({
     isRekapMode,
   ]);
 
+  const cleanNumericInput = (val: string): string => {
+    const digits = val.replace(/[^0-9]/g, '');
+    if (digits === '') return '';
+    return String(Math.min(366, Math.max(0, Number(digits))));
+  };
+
   const updateMonthlyField = (studentId: string, field: keyof DraftMonthly, val: string) => {
-    const num = Math.max(0, Number(val) || 0);
+    const cleaned = cleanNumericInput(val);
     setMonthlyDrafts((prev) => {
-      const cur = prev[studentId] || {sakit: 0, izin: 0, alpa: 0};
-      return {...prev, [studentId]: {...cur, [field]: num}};
+      const cur = prev[studentId] || {sakit: '', izin: '', alpa: ''};
+      return {...prev, [studentId]: {...cur, [field]: cleaned}};
     });
   };
 
   const updateNoteField = (
     studentId: string,
     field: keyof DraftSemesterNote,
-    val: string | number,
+    val: string,
   ) => {
     setNoteDrafts((prev) => {
       const cur = prev[studentId] || {
-        sakit: 0,
-        izin: 0,
-        alpa: 0,
+        sakit: '',
+        izin: '',
+        alpa: '',
         sikapSpiritual: 'Baik',
         sikapSosial: 'Baik',
         catatanWali: '',
         keputusanNaik: '',
       };
       if (field === 'sakit' || field === 'izin' || field === 'alpa') {
-        return {...prev, [studentId]: {...cur, [field]: Math.max(0, Number(val) || 0)}};
+        return {...prev, [studentId]: {...cur, [field]: cleanNumericInput(val)}};
       }
-      return {...prev, [studentId]: {...cur, [field]: String(val)}};
+      return {...prev, [studentId]: {...cur, [field]: val}};
     });
   };
 
@@ -177,7 +231,7 @@ export function AbsensiCatatanView({
       const nextNotes = [...prev.attendanceNotes];
 
       for (const st of studentsInClass) {
-        const d = monthlyDrafts[st.id] || {sakit: 0, izin: 0, alpa: 0};
+        const d = monthlyDrafts[st.id] || {sakit: '', izin: '', alpa: ''};
         const idx = nextMonthly.findIndex(
           (m) =>
             m.studentId === st.id &&
@@ -191,58 +245,62 @@ export function AbsensiCatatanView({
           semester,
           tahunAjaran: prev.settings.tahunAjaran,
           bulan: selectedMonth,
-          sakit: d.sakit,
-          izin: d.izin,
-          alpa: d.alpa,
+          sakit: parseDaysNum(d.sakit),
+          izin: parseDaysNum(d.izin),
+          alpa: parseDaysNum(d.alpa),
         };
         if (idx >= 0) nextMonthly[idx] = item;
         else nextMonthly.push(item);
 
-        // Hitung ulang total semester otomatis & simpan ke attendanceNotes
-        const allForSem = nextMonthly.filter(
-          (m) =>
-            m.studentId === st.id &&
-            m.semester === semester &&
-            m.tahunAjaran === prev.settings.tahunAjaran &&
-            monthsInSemester.includes(m.bulan),
-        );
-        const totSakit = allForSem.reduce((s, r) => s + r.sakit, 0);
-        const totIzin = allForSem.reduce((s, r) => s + r.izin, 0);
-        const totAlpa = allForSem.reduce((s, r) => s + r.alpa, 0);
+        // Hanya Operator & Wali Kelas yang menulis catatan/rekap privat ke attendanceNotes
+        if (canEditSemesterNotes) {
+          const allForSem = nextMonthly.filter(
+            (m) =>
+              m.studentId === st.id &&
+              m.semester === semester &&
+              m.tahunAjaran === prev.settings.tahunAjaran &&
+              monthsInSemester.includes(m.bulan),
+          );
+          const totSakit = allForSem.reduce((s, r) => s + r.sakit, 0);
+          const totIzin = allForSem.reduce((s, r) => s + r.izin, 0);
+          const totAlpa = allForSem.reduce((s, r) => s + r.alpa, 0);
 
-        const noteIdx = nextNotes.findIndex(
-          (n) =>
-            n.studentId === st.id &&
-            n.semester === semester &&
-            n.tahunAjaran === prev.settings.tahunAjaran,
-        );
-        if (noteIdx >= 0) {
-          nextNotes[noteIdx] = {
-            ...nextNotes[noteIdx],
-            sakit: totSakit,
-            izin: totIzin,
-            alpa: totAlpa,
-            manualTotal: false,
-          };
-        } else {
-          nextNotes.push({
-            id: createId('att'),
-            studentId: st.id,
-            semester,
-            tahunAjaran: prev.settings.tahunAjaran,
-            sakit: totSakit,
-            izin: totIzin,
-            alpa: totAlpa,
-            manualTotal: false,
-            sikapSpiritual: 'Baik',
-            sikapSosial: 'Baik',
-            catatanWali: '',
-            keputusanNaik: semester === 'Ganjil' ? 'Lanjut ke Semester 2' : 'Naik Kelas / Lulus',
-          });
+          const noteIdx = nextNotes.findIndex(
+            (n) =>
+              n.studentId === st.id &&
+              n.semester === semester &&
+              n.tahunAjaran === prev.settings.tahunAjaran,
+          );
+          if (noteIdx >= 0) {
+            nextNotes[noteIdx] = {
+              ...nextNotes[noteIdx],
+              sakit: totSakit,
+              izin: totIzin,
+              alpa: totAlpa,
+              manualTotal: false,
+            };
+          } else {
+            nextNotes.push({
+              id: createId('att'),
+              studentId: st.id,
+              semester,
+              tahunAjaran: prev.settings.tahunAjaran,
+              sakit: totSakit,
+              izin: totIzin,
+              alpa: totAlpa,
+              manualTotal: false,
+              sikapSpiritual: 'Baik',
+              sikapSosial: 'Baik',
+              catatanWali: '',
+              keputusanNaik: semester === 'Ganjil' ? 'Lanjut ke Semester 2' : 'Naik Kelas / Lulus',
+            });
+          }
         }
       }
 
-      return {...prev, monthlyAttendance: nextMonthly, attendanceNotes: nextNotes};
+      return canEditSemesterNotes
+        ? {...prev, monthlyAttendance: nextMonthly, attendanceNotes: nextNotes}
+        : {...prev, monthlyAttendance: nextMonthly};
     });
 
     onNotify(
@@ -276,17 +334,20 @@ export function AbsensiCatatanView({
             n.tahunAjaran === prev.settings.tahunAjaran,
         );
         const wasManual = idx >= 0 && Boolean(nextNotes[idx].manualTotal);
+        const dSakit = parseDaysNum(d.sakit);
+        const dIzin = parseDaysNum(d.izin);
+        const dAlpa = parseDaysNum(d.alpa);
         const diffFromMonthly =
-          monthlyRows.length > 0 && (d.sakit !== mSakit || d.izin !== mIzin || d.alpa !== mAlpa);
+          monthlyRows.length > 0 && (dSakit !== mSakit || dIzin !== mIzin || dAlpa !== mAlpa);
 
         const item: AttendanceNote = {
           id: idx >= 0 ? nextNotes[idx].id : createId('att'),
           studentId: st.id,
           semester,
           tahunAjaran: prev.settings.tahunAjaran,
-          sakit: d.sakit,
-          izin: d.izin,
-          alpa: d.alpa,
+          sakit: dSakit,
+          izin: dIzin,
+          alpa: dAlpa,
           manualTotal: diffFromMonthly || wasManual,
           sikapSpiritual: d.sikapSpiritual.trim() || 'Baik',
           sikapSosial: d.sikapSosial.trim() || 'Baik',
@@ -308,7 +369,7 @@ export function AbsensiCatatanView({
 
   const handleSaveHariEfektif = () => {
     const cleanVal = Math.max(0, Math.round(Number(hariEfektifInput) || 0));
-    setHariEfektifInput(cleanVal);
+    setHariEfektifInput(String(cleanVal));
     onUpdateData((prev) => ({
       ...prev,
       settings: {
@@ -329,8 +390,21 @@ export function AbsensiCatatanView({
 
   const handleExportRekapSemester = () => {
     const rows = studentsInClass.map((st, idx) => {
-      const d = noteDrafts[st.id] || getStudentAttendanceSummary(data, st.id, semester, data.settings.tahunAjaran);
-      const stats = calculateAttendanceStats(d.sakit, d.izin, d.alpa, hariEfektifInput);
+      const draft = noteDrafts[st.id];
+      const fallback = getStudentAttendanceSummary(data, st.id, semester, data.settings.tahunAjaran);
+      const d = draft
+        ? {
+            sakit: parseDaysNum(draft.sakit),
+            izin: parseDaysNum(draft.izin),
+            alpa: parseDaysNum(draft.alpa),
+          }
+        : fallback;
+      const stats = calculateAttendanceStats(
+        d.sakit,
+        d.izin,
+        d.alpa,
+        parseDaysNum(hariEfektifInput),
+      );
       return {
         No: idx + 1,
         NIS: st.nis,
@@ -351,181 +425,240 @@ export function AbsensiCatatanView({
     onNotify('success', 'Rekap Absensi Per Semester diunduh');
   };
 
-  const handleImportRows = (rows: Record<string, string>[]) => {
+  const handleImportRows = async (rows: Record<string, string>[]): Promise<ImportSummaryResult> => {
     let updated = 0;
     let skipped = 0;
 
-    if (!isRekapMode) {
-      const nextMonthlyDrafts = {...monthlyDrafts};
-      const importedByStudent = new Map<string, DraftMonthly>();
+    const findStudent = (row: Record<string, string>) => {
+      const nis = pickField(row, ['nis', 'no induk'], ['nisn']).trim();
+      const namaRef = normalizeCompareText(
+        pickField(row, ['nama santri (referensi)', 'nama santri', 'nama']),
+      );
+      return (
+        (nis ? studentsInClass.find((s) => s.nis.trim() === nis) : undefined) ||
+        (namaRef
+          ? studentsInClass.find((s) => normalizeCompareText(s.nama) === namaRef)
+          : undefined)
+      );
+    };
+
+    try {
+      if (!isRekapMode) {
+        const nextMonthlyDrafts = {...monthlyDrafts};
+        const importedByStudent = new Map<string, {sakit: number; izin: number; alpa: number}>();
+        for (const row of rows) {
+          const st = findStudent(row);
+          if (!st) {
+            skipped++;
+            continue;
+          }
+          const entry = {
+            sakit: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['sakit']), 0))),
+            izin: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['izin']), 0))),
+            alpa: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['alpa']), 0))),
+          };
+          nextMonthlyDrafts[st.id] = {
+            sakit: String(entry.sakit),
+            izin: String(entry.izin),
+            alpa: String(entry.alpa),
+          };
+          importedByStudent.set(st.id, entry);
+          updated++;
+        }
+
+        if (importedByStudent.size > 0) {
+          await onUpdateData(
+            (prev) => {
+              const nextMonthly = [...(prev.monthlyAttendance || [])];
+              const nextNotes = [...prev.attendanceNotes];
+              for (const [studentId, d] of importedByStudent.entries()) {
+                const idx = nextMonthly.findIndex(
+                  (m) =>
+                    m.studentId === studentId &&
+                    m.semester === semester &&
+                    m.tahunAjaran === prev.settings.tahunAjaran &&
+                    m.bulan === selectedMonth,
+                );
+                const item: MonthlyAttendance = {
+                  id: idx >= 0 ? nextMonthly[idx].id : createId('ma'),
+                  studentId,
+                  semester,
+                  tahunAjaran: prev.settings.tahunAjaran,
+                  bulan: selectedMonth,
+                  sakit: d.sakit,
+                  izin: d.izin,
+                  alpa: d.alpa,
+                };
+                if (idx >= 0) nextMonthly[idx] = item;
+                else nextMonthly.push(item);
+
+                if (canEditSemesterNotes) {
+                  const allForSem = nextMonthly.filter(
+                    (m) =>
+                      m.studentId === studentId &&
+                      m.semester === semester &&
+                      m.tahunAjaran === prev.settings.tahunAjaran &&
+                      monthsInSemester.includes(m.bulan),
+                  );
+                  const totSakit = allForSem.reduce((s, r) => s + r.sakit, 0);
+                  const totIzin = allForSem.reduce((s, r) => s + r.izin, 0);
+                  const totAlpa = allForSem.reduce((s, r) => s + r.alpa, 0);
+
+                  const noteIdx = nextNotes.findIndex(
+                    (n) =>
+                      n.studentId === studentId &&
+                      n.semester === semester &&
+                      n.tahunAjaran === prev.settings.tahunAjaran,
+                  );
+                  if (noteIdx >= 0) {
+                    nextNotes[noteIdx] = {
+                      ...nextNotes[noteIdx],
+                      sakit: totSakit,
+                      izin: totIzin,
+                      alpa: totAlpa,
+                      manualTotal: false,
+                    };
+                  } else {
+                    nextNotes.push({
+                      id: createId('att'),
+                      studentId,
+                      semester,
+                      tahunAjaran: prev.settings.tahunAjaran,
+                      sakit: totSakit,
+                      izin: totIzin,
+                      alpa: totAlpa,
+                      manualTotal: false,
+                      sikapSpiritual: 'Baik',
+                      sikapSosial: 'Baik',
+                      catatanWali: '',
+                      keputusanNaik:
+                        semester === 'Ganjil' ? 'Lanjut ke Semester 2' : 'Naik Kelas / Lulus',
+                    });
+                  }
+                }
+              }
+              return canEditSemesterNotes
+                ? {...prev, monthlyAttendance: nextMonthly, attendanceNotes: nextNotes}
+                : {...prev, monthlyAttendance: nextMonthly};
+            },
+            {rethrow: true},
+          );
+          setMonthlyDrafts(nextMonthlyDrafts);
+        }
+
+        onNotify(
+          'success',
+          `Absensi Bulan ${selectedMonth} diimpor & disimpan`,
+          `${updated} santri diperbarui otomatis.`,
+        );
+        return {added: 0, updated, skipped};
+      }
+
+      if (!canEditSemesterNotes) {
+        return {added: 0, updated: 0, skipped: rows.length};
+      }
+
+      const nextNotesDraft = {...noteDrafts};
+      const importedNotes = new Map<
+        string,
+        {
+          sakit: number;
+          izin: number;
+          alpa: number;
+          sikapSpiritual: string;
+          sikapSosial: string;
+          catatanWali: string;
+          keputusanNaik: string;
+        }
+      >();
       for (const row of rows) {
-        const nis = pickField(row, ['nis']);
-        const st = studentsInClass.find((s) => s.nis === nis);
+        const st = findStudent(row);
         if (!st) {
           skipped++;
           continue;
         }
-        const entry = {
-          sakit: Math.max(0, Number(pickField(row, ['sakit'])) || 0),
-          izin: Math.max(0, Number(pickField(row, ['izin'])) || 0),
-          alpa: Math.max(0, Number(pickField(row, ['alpa'])) || 0),
+        const noteNums = {
+          sakit: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['sakit']), 0))),
+          izin: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['izin']), 0))),
+          alpa: Math.max(0, Math.round(parseNumberSafe(pickField(row, ['alpa']), 0))),
+          sikapSpiritual: pickField(row, ['sikap spiritual']) || 'Baik',
+          sikapSosial: pickField(row, ['sikap sosial']) || 'Baik',
+          catatanWali: pickField(row, ['catatan wali kelas', 'catatan']),
+          keputusanNaik: pickField(row, ['keputusan']),
         };
-        nextMonthlyDrafts[st.id] = entry;
-        importedByStudent.set(st.id, entry);
+        nextNotesDraft[st.id] = {
+          ...noteNums,
+          sakit: String(noteNums.sakit),
+          izin: String(noteNums.izin),
+          alpa: String(noteNums.alpa),
+        };
+        importedNotes.set(st.id, noteNums);
         updated++;
       }
-      setMonthlyDrafts(nextMonthlyDrafts);
 
-      if (importedByStudent.size > 0) {
-        onUpdateData((prev) => {
-          const nextMonthly = [...(prev.monthlyAttendance || [])];
-          const nextNotes = [...prev.attendanceNotes];
-          for (const [studentId, d] of importedByStudent.entries()) {
-            const idx = nextMonthly.findIndex(
-              (m) =>
-                m.studentId === studentId &&
-                m.semester === semester &&
-                m.tahunAjaran === prev.settings.tahunAjaran &&
-                m.bulan === selectedMonth,
-            );
-            const item: MonthlyAttendance = {
-              id: idx >= 0 ? nextMonthly[idx].id : createId('ma'),
-              studentId,
-              semester,
-              tahunAjaran: prev.settings.tahunAjaran,
-              bulan: selectedMonth,
-              sakit: d.sakit,
-              izin: d.izin,
-              alpa: d.alpa,
-            };
-            if (idx >= 0) nextMonthly[idx] = item;
-            else nextMonthly.push(item);
-
-            const allForSem = nextMonthly.filter(
-              (m) =>
-                m.studentId === studentId &&
-                m.semester === semester &&
-                m.tahunAjaran === prev.settings.tahunAjaran &&
-                monthsInSemester.includes(m.bulan),
-            );
-            const totSakit = allForSem.reduce((s, r) => s + r.sakit, 0);
-            const totIzin = allForSem.reduce((s, r) => s + r.izin, 0);
-            const totAlpa = allForSem.reduce((s, r) => s + r.alpa, 0);
-
-            const noteIdx = nextNotes.findIndex(
-              (n) =>
-                n.studentId === studentId &&
-                n.semester === semester &&
-                n.tahunAjaran === prev.settings.tahunAjaran,
-            );
-            if (noteIdx >= 0) {
-              nextNotes[noteIdx] = {
-                ...nextNotes[noteIdx],
-                sakit: totSakit,
-                izin: totIzin,
-                alpa: totAlpa,
-                manualTotal: false,
-              };
-            } else {
-              nextNotes.push({
-                id: createId('att'),
+      if (importedNotes.size > 0) {
+        await onUpdateData(
+          (prev) => {
+            const nextNotes = [...prev.attendanceNotes];
+            for (const [studentId, d] of importedNotes.entries()) {
+              const idx = nextNotes.findIndex(
+                (n) =>
+                  n.studentId === studentId &&
+                  n.semester === semester &&
+                  n.tahunAjaran === prev.settings.tahunAjaran,
+              );
+              const item: AttendanceNote = {
+                id: idx >= 0 ? nextNotes[idx].id : createId('att'),
                 studentId,
                 semester,
                 tahunAjaran: prev.settings.tahunAjaran,
-                sakit: totSakit,
-                izin: totIzin,
-                alpa: totAlpa,
-                manualTotal: false,
-                sikapSpiritual: 'Baik',
-                sikapSosial: 'Baik',
-                catatanWali: '',
-                keputusanNaik: semester === 'Ganjil' ? 'Lanjut ke Semester 2' : 'Naik Kelas / Lulus',
-              });
+                sakit: d.sakit,
+                izin: d.izin,
+                alpa: d.alpa,
+                manualTotal: true,
+                sikapSpiritual: d.sikapSpiritual.trim() || 'Baik',
+                sikapSosial: d.sikapSosial.trim() || 'Baik',
+                catatanWali: d.catatanWali.trim(),
+                keputusanNaik: d.keputusanNaik.trim(),
+              };
+              if (idx >= 0) nextNotes[idx] = item;
+              else nextNotes.push(item);
             }
-          }
-          return {...prev, monthlyAttendance: nextMonthly, attendanceNotes: nextNotes};
-        });
+            return {...prev, attendanceNotes: nextNotes};
+          },
+          {rethrow: true},
+        );
+        setNoteDrafts(nextNotesDraft);
       }
 
       onNotify(
         'success',
-        `Absensi Bulan ${selectedMonth} diimpor & disimpan`,
+        'Rekap Semester diimpor & disimpan',
         `${updated} santri diperbarui otomatis.`,
       );
       return {added: 0, updated, skipped};
-    }
-
-    const nextNotesDraft = {...noteDrafts};
-    const importedNotes = new Map<string, DraftSemesterNote>();
-    for (const row of rows) {
-      const nis = pickField(row, ['nis']);
-      const st = studentsInClass.find((s) => s.nis === nis);
-      if (!st) {
-        skipped++;
-        continue;
-      }
-      const noteItem: DraftSemesterNote = {
-        sakit: Math.max(0, Number(pickField(row, ['sakit'])) || 0),
-        izin: Math.max(0, Number(pickField(row, ['izin'])) || 0),
-        alpa: Math.max(0, Number(pickField(row, ['alpa'])) || 0),
-        sikapSpiritual: pickField(row, ['sikap spiritual']) || 'Baik',
-        sikapSosial: pickField(row, ['sikap sosial']) || 'Baik',
-        catatanWali: pickField(row, ['catatan wali kelas', 'catatan']),
-        keputusanNaik: pickField(row, ['keputusan']),
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data absensi ke database.',
       };
-      nextNotesDraft[st.id] = noteItem;
-      importedNotes.set(st.id, noteItem);
-      updated++;
     }
-
-    setNoteDrafts(nextNotesDraft);
-    if (importedNotes.size > 0) {
-      onUpdateData((prev) => {
-        const nextNotes = [...prev.attendanceNotes];
-        for (const [studentId, d] of importedNotes.entries()) {
-          const idx = nextNotes.findIndex(
-            (n) =>
-              n.studentId === studentId &&
-              n.semester === semester &&
-              n.tahunAjaran === prev.settings.tahunAjaran,
-          );
-          const item: AttendanceNote = {
-            id: idx >= 0 ? nextNotes[idx].id : createId('att'),
-            studentId,
-            semester,
-            tahunAjaran: prev.settings.tahunAjaran,
-            sakit: d.sakit,
-            izin: d.izin,
-            alpa: d.alpa,
-            manualTotal: true,
-            sikapSpiritual: d.sikapSpiritual.trim() || 'Baik',
-            sikapSosial: d.sikapSosial.trim() || 'Baik',
-            catatanWali: d.catatanWali.trim(),
-            keputusanNaik: d.keputusanNaik.trim(),
-          };
-          if (idx >= 0) nextNotes[idx] = item;
-          else nextNotes.push(item);
-        }
-        return {...prev, attendanceNotes: nextNotes};
-      });
-    }
-
-    onNotify('success', 'Rekap Semester diimpor & disimpan', `${updated} santri diperbarui otomatis.`);
-    return {added: 0, updated, skipped};
   };
 
   const customTemplateRows = useMemo(() => {
     if (!isRekapMode) {
       return studentsInClass.map((st) => {
-        const d = monthlyDrafts[st.id] || {sakit: 0, izin: 0, alpa: 0};
-        return [st.nis, st.nama, d.sakit, d.izin, d.alpa];
+        const d = monthlyDrafts[st.id] || {sakit: '', izin: '', alpa: ''};
+        return [st.nis, st.nama, parseDaysNum(d.sakit), parseDaysNum(d.izin), parseDaysNum(d.alpa)];
       });
     }
     return studentsInClass.map((st) => {
       const d = noteDrafts[st.id] || {
-        sakit: 0,
-        izin: 0,
-        alpa: 0,
+        sakit: '',
+        izin: '',
+        alpa: '',
         sikapSpiritual: 'Baik',
         sikapSosial: 'Baik',
         catatanWali: '',
@@ -534,9 +667,9 @@ export function AbsensiCatatanView({
       return [
         st.nis,
         st.nama,
-        d.sakit,
-        d.izin,
-        d.alpa,
+        parseDaysNum(d.sakit),
+        parseDaysNum(d.izin),
+        parseDaysNum(d.alpa),
         d.sikapSpiritual,
         d.sikapSosial,
         d.catatanWali,
@@ -547,9 +680,9 @@ export function AbsensiCatatanView({
 
   return (
     <div className="space-y-4">
-      {/* Filter Marhalah, Kelas, Semester & Bulan */}
+      {/* Filter Marhalah, Kelas & Semester */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 xl:flex-row xl:items-end xl:justify-between">
-        <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-600">Marhalah</label>
             <select
@@ -563,8 +696,12 @@ export function AbsensiCatatanView({
               }}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium disabled:opacity-60"
             >
-              <option value="Ula">MDT. Ula (1–6)</option>
-              <option value="Wustho">MDT. Wustho (1–3)</option>
+              <option value="Ula" hidden={!allowedJenjangList.includes('Ula')}>
+                MDT. Ula (1–6)
+              </option>
+              <option value="Wustho" hidden={!allowedJenjangList.includes('Wustho')}>
+                MDT. Wustho (1–3)
+              </option>
             </select>
           </div>
 
@@ -576,7 +713,7 @@ export function AbsensiCatatanView({
               onChange={(e) => setKelas(Number(e.target.value))}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium disabled:opacity-60"
             >
-              {getAvailableKelas(jenjang).map((k) => (
+              {allowedKelasList.map((k) => (
                 <option key={k} value={k}>
                   Kelas {k}
                 </option>
@@ -595,47 +732,31 @@ export function AbsensiCatatanView({
               <option value="Genap">Semester 2 (Genap: Jan–Jun)</option>
             </select>
           </div>
+        </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[#0B5D3B]">
-              Bulan / Mode Isian
-            </label>
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="min-h-[42px] w-full rounded-lg border border-[#0B5D3B]/40 bg-[#0B5D3B]/5 px-3 text-sm font-semibold text-[#0B5D3B]"
+        {!(isRekapMode && !canEditSemesterNotes) ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={studentsInClass.length === 0}
+              onClick={() => setTemplateOpen(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              {monthsInSemester.map((bln) => (
-                <option key={bln} value={bln}>
-                  Bulan {bln} (Input Bulanan)
-                </option>
-              ))}
-              <option value="REKAP">Rekap Semester &amp; Catatan Wali</option>
-            </select>
+              <FileSpreadsheet className="h-4 w-4 text-[#0B5D3B]" />
+              Template {isRekapMode ? 'Rekap Semester' : `Bulan ${selectedMonth}`}
+            </button>
+
+            <button
+              type="button"
+              disabled={studentsInClass.length === 0}
+              onClick={isRekapMode ? handleSaveSemesterNotes : handleSaveMonthly}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0B5D3B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#094C30] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Save className="h-4 w-4" />
+              {isRekapMode ? 'Simpan Rekap & Catatan' : `Simpan Bulan ${selectedMonth}`}
+            </button>
           </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={studentsInClass.length === 0}
-            onClick={() => setTemplateOpen(true)}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <FileSpreadsheet className="h-4 w-4 text-[#0B5D3B]" />
-            Template {isRekapMode ? 'Rekap Semester' : `Bulan ${selectedMonth}`}
-          </button>
-
-          <button
-            type="button"
-            disabled={studentsInClass.length === 0}
-            onClick={isRekapMode ? handleSaveSemesterNotes : handleSaveMonthly}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0B5D3B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#094C30] disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Save className="h-4 w-4" />
-            {isRekapMode ? 'Simpan Rekap & Catatan' : `Simpan Bulan ${selectedMonth}`}
-          </button>
-        </div>
+        ) : null}
       </div>
 
       {/* Tab Cepat Bulan Semester */}
@@ -667,7 +788,7 @@ export function AbsensiCatatanView({
               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
           }`}
         >
-          Rekap Semester &amp; Catatan Wali
+          {canEditSemesterNotes ? 'Rekap Semester & Catatan Wali' : 'Rekap Kehadiran (%)'}
         </button>
       </div>
 
@@ -682,42 +803,34 @@ export function AbsensiCatatanView({
             Efektif) &times; 100%
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={1}
-              max={366}
-              value={hariEfektifInput}
-              onChange={(e) => {
-                const val = Math.max(0, Number(e.target.value) || 0);
-                setHariEfektifInput(val);
-                onUpdateData((prev) => ({
-                  ...prev,
-                  settings: {
-                    ...prev.settings,
-                    hariEfektifPerSemester: {
-                      Ganjil: prev.settings.hariEfektifPerSemester?.Ganjil ?? 120,
-                      Genap: prev.settings.hariEfektifPerSemester?.Genap ?? 120,
-                      [semester]: val,
-                    },
-                  },
-                }));
-              }}
-              aria-label="Jumlah Hari Efektif Semester"
-              className="font-mono-tabular min-h-[40px] w-24 rounded-lg border border-[#0B5D3B]/30 bg-white px-2.5 text-center text-sm font-bold text-[#0B5D3B]"
-            />
-            <span className="text-xs font-semibold text-slate-600">Hari</span>
+        {isOperator ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={hariEfektifInput}
+                placeholder="120"
+                onChange={(e) => setHariEfektifInput(cleanNumericInput(e.target.value))}
+                aria-label="Jumlah Hari Efektif Semester"
+                className="font-mono-tabular min-h-[40px] w-24 rounded-lg border border-[#0B5D3B]/30 bg-white px-2.5 text-center text-sm font-bold text-[#0B5D3B] placeholder:text-slate-300"
+              />
+              <span className="text-xs font-semibold text-slate-600">Hari</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveHariEfektif}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B5D3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap"
+            >
+              <Save className="h-3.5 w-3.5 text-[#F5DC8E]" />
+              Simpan Hari Efektif
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleSaveHariEfektif}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B5D3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#094C30] whitespace-nowrap"
-          >
-            <Save className="h-3.5 w-3.5 text-[#F5DC8E]" />
-            Simpan Hari Efektif
-          </button>
-        </div>
+        ) : (
+          <div className="font-mono-tabular rounded-lg border border-[#0B5D3B]/20 bg-white px-3.5 py-2 text-xs font-bold text-[#0B5D3B]">
+            {parseDaysNum(hariEfektifInput)} Hari Efektif
+          </div>
+        )}
       </div>
 
       {studentsInClass.length === 0 ? (
@@ -742,7 +855,7 @@ export function AbsensiCatatanView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {studentsInClass.map((st) => {
-                  const d = monthlyDrafts[st.id] || {sakit: 0, izin: 0, alpa: 0};
+                  const d = monthlyDrafts[st.id] || {sakit: '', izin: '', alpa: ''};
                   const sum = getStudentAttendanceSummary(
                     data,
                     st.id,
@@ -753,7 +866,7 @@ export function AbsensiCatatanView({
                     sum.sakit,
                     sum.izin,
                     sum.alpa,
-                    hariEfektifInput,
+                    parseDaysNum(hariEfektifInput),
                   );
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/70">
@@ -761,29 +874,32 @@ export function AbsensiCatatanView({
                       <td className="px-4 py-3 font-medium text-slate-900">{st.nama}</td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
+                          type="text"
+                          inputMode="numeric"
                           value={d.sakit}
+                          placeholder="0"
                           onChange={(e) => updateMonthlyField(st.id, 'sakit', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                         />
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
+                          type="text"
+                          inputMode="numeric"
                           value={d.izin}
+                          placeholder="0"
                           onChange={(e) => updateMonthlyField(st.id, 'izin', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                         />
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
+                          type="text"
+                          inputMode="numeric"
                           value={d.alpa}
+                          placeholder="0"
                           onChange={(e) => updateMonthlyField(st.id, 'alpa', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                         />
                       </td>
                       <td className="font-mono-tabular px-4 py-3 text-center text-xs font-semibold text-[#0B5D3B]">
@@ -851,12 +967,15 @@ export function AbsensiCatatanView({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {studentsInClass.map((st, idx) => {
-                    const d = noteDrafts[st.id] || {sakit: 0, izin: 0, alpa: 0};
+                    const d = noteDrafts[st.id] || {sakit: '', izin: '', alpa: ''};
+                    const nSakit = parseDaysNum(d.sakit);
+                    const nIzin = parseDaysNum(d.izin);
+                    const nAlpa = parseDaysNum(d.alpa);
                     const stats = calculateAttendanceStats(
-                      d.sakit,
-                      d.izin,
-                      d.alpa,
-                      hariEfektifInput,
+                      nSakit,
+                      nIzin,
+                      nAlpa,
+                      parseDaysNum(hariEfektifInput),
                     );
                     return (
                       <tr key={st.id} className="hover:bg-slate-50/70">
@@ -867,9 +986,9 @@ export function AbsensiCatatanView({
                           {st.nis}
                         </td>
                         <td className="px-4 py-2.5 font-medium text-slate-900">{st.nama}</td>
-                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.sakit}</td>
-                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.izin}</td>
-                        <td className="font-mono-tabular px-3 py-2.5 text-center">{d.alpa}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{nSakit}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{nIzin}</td>
+                        <td className="font-mono-tabular px-3 py-2.5 text-center">{nAlpa}</td>
                         <td className="font-mono-tabular px-3 py-2.5 text-center font-semibold text-slate-700">
                           {stats.totalTidakHadir}
                         </td>
@@ -900,11 +1019,12 @@ export function AbsensiCatatanView({
             </div>
           </div>
 
-          {studentsInClass.map((st) => {
+          {canEditSemesterNotes
+            ? studentsInClass.map((st) => {
             const d = noteDrafts[st.id] || {
-              sakit: 0,
-              izin: 0,
-              alpa: 0,
+              sakit: '',
+              izin: '',
+              alpa: '',
               sikapSpiritual: 'Baik',
               sikapSosial: 'Baik',
               catatanWali: '',
@@ -916,7 +1036,12 @@ export function AbsensiCatatanView({
               semester,
               data.settings.tahunAjaran,
             ).hasMonthly;
-            const stats = calculateAttendanceStats(d.sakit, d.izin, d.alpa, hariEfektifInput);
+            const stats = calculateAttendanceStats(
+              parseDaysNum(d.sakit),
+              parseDaysNum(d.izin),
+              parseDaysNum(d.alpa),
+              parseDaysNum(hariEfektifInput),
+            );
             return (
               <div
                 key={st.id}
@@ -939,31 +1064,34 @@ export function AbsensiCatatanView({
                     <label className="text-xs font-medium text-slate-600">
                       Total Sakit
                       <input
-                        type="number"
-                        min={0}
+                        type="text"
+                        inputMode="numeric"
                         value={d.sakit}
+                        placeholder="0"
                         onChange={(e) => updateNoteField(st.id, 'sakit', e.target.value)}
-                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                       />
                     </label>
                     <label className="text-xs font-medium text-slate-600">
                       Total Izin
                       <input
-                        type="number"
-                        min={0}
+                        type="text"
+                        inputMode="numeric"
                         value={d.izin}
+                        placeholder="0"
                         onChange={(e) => updateNoteField(st.id, 'izin', e.target.value)}
-                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                       />
                     </label>
                     <label className="text-xs font-medium text-slate-600">
                       Total Alpa
                       <input
-                        type="number"
-                        min={0}
+                        type="text"
+                        inputMode="numeric"
                         value={d.alpa}
+                        placeholder="0"
                         onChange={(e) => updateNoteField(st.id, 'alpa', e.target.value)}
-                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm"
+                        className="font-mono-tabular ml-1.5 min-h-[38px] w-16 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300"
                       />
                     </label>
                   </div>
@@ -1043,22 +1171,10 @@ export function AbsensiCatatanView({
                 </div>
               </div>
             );
-          })}
+          })
+            : null}
         </div>
       )}
-
-      {studentsInClass.length > 0 ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={isRekapMode ? handleSaveSemesterNotes : handleSaveMonthly}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B5D3B] to-[#117A50] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:brightness-105 whitespace-nowrap"
-          >
-            <Save className="h-4 w-4 text-[#F5DC8E]" />
-            {isRekapMode ? 'Simpan Rekap & Catatan' : `Simpan Bulan ${selectedMonth}`}
-          </button>
-        </div>
-      ) : null}
 
       <TemplateImportModal
         open={templateOpen}

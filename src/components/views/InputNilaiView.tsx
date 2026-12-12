@@ -1,7 +1,7 @@
 import {CheckCircle2, FileSpreadsheet, Save} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {AppData, AuthSession, Jenjang, ScoreEntry, Semester} from '../../types/madita';
-import {pickField} from '../../utils/excelTemplate';
+import {normalizeCompareText, parseNumberSafe, pickField} from '../../utils/excelTemplate';
 import {
   calculateNilaiAkhir,
   calculateNilaiSum,
@@ -9,22 +9,31 @@ import {
   getAvailableKelas,
   getPredikat,
 } from '../../utils/raportHelpers';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface InputNilaiViewProps {
   data: AppData;
   session: AuthSession;
   initialTarget?: {jenjang: Jenjang; kelas: number; mapelId: string} | null;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 interface DraftRow {
-  harian: number;
-  uts: number;
-  uas: number;
+  harian: string;
+  uts: string;
+  uas: string;
   catatan: string;
 }
+
+const parseScoreNum = (raw: string): number => {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(100, Math.max(0, Math.round(n)));
+};
 
 export function InputNilaiView({
   data,
@@ -71,6 +80,33 @@ export function InputNilaiView({
     }
   }, [initialTarget]);
 
+  const allowedJenjangList = useMemo<Jenjang[]>(() => {
+    if (session.role !== 'guru_mapel') return ['Ula', 'Wustho'];
+    const set = Array.from(new Set(guruAssignments.map((a) => a.jenjang)));
+    return set.length > 0 ? set : ['Ula'];
+  }, [session.role, guruAssignments]);
+
+  const allowedKelasList = useMemo<number[]>(() => {
+    if (session.role !== 'guru_mapel') return getAvailableKelas(jenjang);
+    const list = Array.from(
+      new Set(guruAssignments.filter((a) => a.jenjang === jenjang).map((a) => a.kelas)),
+    ).sort((a, b) => a - b);
+    return list.length > 0 ? list : [1];
+  }, [session.role, guruAssignments, jenjang]);
+
+  useEffect(() => {
+    if (session.role === 'guru_mapel' && guruAssignments.length > 0) {
+      if (!allowedJenjangList.includes(jenjang)) {
+        const nextJ = allowedJenjangList[0];
+        setJenjang(nextJ);
+        const firstK = guruAssignments.find((a) => a.jenjang === nextJ)?.kelas ?? 1;
+        setKelas(firstK);
+      } else if (!allowedKelasList.includes(kelas)) {
+        setKelas(allowedKelasList[0]);
+      }
+    }
+  }, [session.role, guruAssignments, allowedJenjangList, allowedKelasList, jenjang, kelas]);
+
   const availableSubjects = useMemo(() => {
     if (session.role === 'guru_mapel') {
       return guruAssignments
@@ -110,9 +146,9 @@ export function InputNilaiView({
           sc.tahunAjaran === data.settings.tahunAjaran,
       );
       next[st.id] = {
-        harian: existing?.nilaiHarian ?? 0,
-        uts: existing?.nilaiUts ?? 0,
-        uas: existing?.nilaiUas ?? 0,
+        harian: existing ? String(existing.nilaiHarian) : '',
+        uts: existing ? String(existing.nilaiUts) : '',
+        uas: existing ? String(existing.nilaiUas) : '',
         catatan: existing?.catatan ?? '',
       };
     }
@@ -128,15 +164,19 @@ export function InputNilaiView({
   const handleFieldChange = (
     studentId: string,
     field: keyof DraftRow,
-    val: number | string,
+    val: string,
   ) => {
     setDrafts((prev) => {
-      const cur = prev[studentId] || {harian: 0, uts: 0, uas: 0, catatan: ''};
+      const cur = prev[studentId] || {harian: '', uts: '', uas: '', catatan: ''};
       if (field === 'catatan') {
-        return {...prev, [studentId]: {...cur, catatan: String(val)}};
+        return {...prev, [studentId]: {...cur, catatan: val}};
       }
-      const num = Math.min(100, Math.max(0, Number(val) || 0));
-      return {...prev, [studentId]: {...cur, [field]: num}};
+      const digitsOnly = val.replace(/[^0-9]/g, '');
+      if (digitsOnly === '') {
+        return {...prev, [studentId]: {...cur, [field]: ''}};
+      }
+      const num = Math.min(100, Math.max(0, Number(digitsOnly)));
+      return {...prev, [studentId]: {...cur, [field]: String(num)}};
     });
   };
 
@@ -151,7 +191,10 @@ export function InputNilaiView({
       for (const st of studentsInClass) {
         const d = drafts[st.id];
         if (!d) continue;
-        const na = calculateNilaiAkhir(d.harian, d.uts, d.uas);
+        const harian = parseScoreNum(d.harian);
+        const uts = parseScoreNum(d.uts);
+        const uas = parseScoreNum(d.uas);
+        const na = calculateNilaiAkhir(harian, uts, uas);
         const pred = getPredikat(na);
         const idx = nextScores.findIndex(
           (sc) =>
@@ -168,9 +211,9 @@ export function InputNilaiView({
           kelas,
           semester,
           tahunAjaran: prev.settings.tahunAjaran,
-          nilaiHarian: d.harian,
-          nilaiUts: d.uts,
-          nilaiUas: d.uas,
+          nilaiHarian: harian,
+          nilaiUts: uts,
+          nilaiUas: uas,
           nilaiAkhir: na,
           predikat: pred,
           catatan: d.catatan.trim(),
@@ -192,74 +235,108 @@ export function InputNilaiView({
     );
   };
 
-  const handleImportRows = (rows: Record<string, string>[]) => {
+  const handleImportRows = async (rows: Record<string, string>[]): Promise<ImportSummaryResult> => {
     let updated = 0;
     let skipped = 0;
     const nextDrafts = {...drafts};
-    const importedByStudent = new Map<string, DraftRow>();
+    const importedByStudent = new Map<string, {harian: number; uts: number; uas: number; catatan: string}>();
 
     for (const row of rows) {
-      const nis = pickField(row, ['nis']);
-      const st = studentsInClass.find((s) => s.nis === nis);
+      const nis = pickField(row, ['nis', 'no induk'], ['nisn']).trim();
+      const namaRef = normalizeCompareText(
+        pickField(row, ['nama santri (referensi)', 'nama santri', 'nama']),
+      );
+      const st =
+        (nis ? studentsInClass.find((s) => s.nis.trim() === nis) : undefined) ||
+        (namaRef
+          ? studentsInClass.find((s) => normalizeCompareText(s.nama) === namaRef)
+          : undefined);
       if (!st) {
         skipped++;
         continue;
       }
-      const harian = Math.min(100, Math.max(0, Number(pickField(row, ['nilai harian', 'harian'])) || 0));
-      const uts = Math.min(100, Math.max(0, Number(pickField(row, ['nilai uts', 'uts'])) || 0));
-      const uas = Math.min(100, Math.max(0, Number(pickField(row, ['nilai uas', 'uas'])) || 0));
+      const clamp100 = (n: number) => Math.min(100, Math.max(0, n));
+      const harian = clamp100(parseNumberSafe(pickField(row, ['nilai harian', 'harian']), 0));
+      const uts = clamp100(parseNumberSafe(pickField(row, ['nilai uts', 'uts']), 0));
+      const uas = clamp100(parseNumberSafe(pickField(row, ['nilai uas', 'uas']), 0));
       const catatan = pickField(row, ['catatan mapel', 'catatan']);
-      const entry = {harian, uts, uas, catatan};
-      nextDrafts[st.id] = entry;
-      importedByStudent.set(st.id, entry);
+      nextDrafts[st.id] = {
+        harian: String(harian),
+        uts: String(uts),
+        uas: String(uas),
+        catatan,
+      };
+      importedByStudent.set(st.id, {harian, uts, uas, catatan});
       updated++;
     }
 
-    setDrafts(nextDrafts);
-    if (mapelId && importedByStudent.size > 0) {
-      onUpdateData((prev) => {
-        const nextScores = [...prev.scores];
-        for (const [studentId, d] of importedByStudent.entries()) {
-          const na = calculateNilaiAkhir(d.harian, d.uts, d.uas);
-          const pred = getPredikat(na);
-          const idx = nextScores.findIndex(
-            (sc) =>
-              sc.studentId === studentId &&
-              sc.mapelId === mapelId &&
-              sc.semester === semester &&
-              sc.tahunAjaran === prev.settings.tahunAjaran,
-          );
-          const item: ScoreEntry = {
-            id: idx >= 0 ? nextScores[idx].id : createId('sc'),
-            studentId,
-            mapelId,
-            jenjang,
-            kelas,
-            semester,
-            tahunAjaran: prev.settings.tahunAjaran,
-            nilaiHarian: d.harian,
-            nilaiUts: d.uts,
-            nilaiUas: d.uas,
-            nilaiAkhir: na,
-            predikat: pred,
-            catatan: d.catatan.trim(),
-          };
-          if (idx >= 0) nextScores[idx] = item;
-          else nextScores.push(item);
-        }
-        return {...prev, scores: nextScores};
-      });
+    try {
+      if (mapelId && importedByStudent.size > 0) {
+        await onUpdateData(
+          (prev) => {
+            const nextScores = [...prev.scores];
+            for (const [studentId, d] of importedByStudent.entries()) {
+              const na = calculateNilaiAkhir(d.harian, d.uts, d.uas);
+              const pred = getPredikat(na);
+              const idx = nextScores.findIndex(
+                (sc) =>
+                  sc.studentId === studentId &&
+                  sc.mapelId === mapelId &&
+                  sc.semester === semester &&
+                  sc.tahunAjaran === prev.settings.tahunAjaran,
+              );
+              const item: ScoreEntry = {
+                id: idx >= 0 ? nextScores[idx].id : createId('sc'),
+                studentId,
+                mapelId,
+                jenjang,
+                kelas,
+                semester,
+                tahunAjaran: prev.settings.tahunAjaran,
+                nilaiHarian: d.harian,
+                nilaiUts: d.uts,
+                nilaiUas: d.uas,
+                nilaiAkhir: na,
+                predikat: pred,
+                catatan: d.catatan.trim(),
+              };
+              if (idx >= 0) nextScores[idx] = item;
+              else nextScores.push(item);
+            }
+            return {...prev, scores: nextScores};
+          },
+          {rethrow: true},
+        );
+      }
+      setDrafts(nextDrafts);
+      onNotify(
+        'success',
+        'Nilai dari template diimpor & disimpan',
+        `${updated} nilai santri langsung tersimpan.`,
+      );
+      return {added: 0, updated, skipped};
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan nilai santri ke database.',
+      };
     }
-
-    onNotify('success', 'Nilai dari template diimpor & disimpan', `${updated} nilai santri langsung tersimpan.`);
-    return {added: 0, updated, skipped};
   };
 
   const customTemplateRows = useMemo(
     () =>
       studentsInClass.map((st) => {
-        const d = drafts[st.id] || {harian: 0, uts: 0, uas: 0, catatan: ''};
-        return [st.nis, st.nama, d.harian, d.uts, d.uas, d.catatan];
+        const d = drafts[st.id] || {harian: '', uts: '', uas: '', catatan: ''};
+        return [
+          st.nis,
+          st.nama,
+          parseScoreNum(d.harian),
+          parseScoreNum(d.uts),
+          parseScoreNum(d.uas),
+          d.catatan,
+        ];
       }),
     [studentsInClass, drafts],
   );
@@ -335,8 +412,11 @@ export function InputNilaiView({
               }}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-800 disabled:opacity-60"
             >
-              <option value="Ula">MDT. Ula (1–6)</option>
-              <option value="Wustho">MDT. Wustho (1–3)</option>
+              {allowedJenjangList.map((j) => (
+                <option key={j} value={j}>
+                  MDT. {j} ({j === 'Ula' ? '1–6' : '1–3'})
+                </option>
+              ))}
             </select>
           </div>
 
@@ -348,7 +428,7 @@ export function InputNilaiView({
               onChange={(e) => setKelas(Number(e.target.value))}
               className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-800 disabled:opacity-60"
             >
-              {getAvailableKelas(jenjang).map((k) => (
+              {allowedKelasList.map((k) => (
                 <option key={k} value={k}>
                   Kelas {k}
                 </option>
@@ -442,9 +522,12 @@ export function InputNilaiView({
                 </tr>
               ) : (
                 studentsInClass.map((st) => {
-                  const d = drafts[st.id] || {harian: 0, uts: 0, uas: 0, catatan: ''};
-                  const sum = calculateNilaiSum(d.harian, d.uts, d.uas);
-                  const na = calculateNilaiAkhir(d.harian, d.uts, d.uas);
+                  const d = drafts[st.id] || {harian: '', uts: '', uas: '', catatan: ''};
+                  const numH = parseScoreNum(d.harian);
+                  const numUts = parseScoreNum(d.uts);
+                  const numUas = parseScoreNum(d.uas);
+                  const sum = calculateNilaiSum(numH, numUts, numUas);
+                  const na = calculateNilaiAkhir(numH, numUts, numUas);
                   const pred = getPredikat(na);
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/70">
@@ -452,32 +535,32 @@ export function InputNilaiView({
                       <td className="px-4 py-3 font-medium text-slate-900">{st.nama}</td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
-                          max={100}
+                          type="text"
+                          inputMode="numeric"
                           value={d.harian}
+                          placeholder="0"
                           onChange={(e) => handleFieldChange(st.id, 'harian', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm focus:border-emerald-600 focus:outline-none"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300 focus:border-emerald-600 focus:outline-none"
                         />
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
-                          max={100}
+                          type="text"
+                          inputMode="numeric"
                           value={d.uts}
+                          placeholder="0"
                           onChange={(e) => handleFieldChange(st.id, 'uts', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm focus:border-emerald-600 focus:outline-none"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300 focus:border-emerald-600 focus:outline-none"
                         />
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <input
-                          type="number"
-                          min={0}
-                          max={100}
+                          type="text"
+                          inputMode="numeric"
                           value={d.uas}
+                          placeholder="0"
                           onChange={(e) => handleFieldChange(st.id, 'uas', e.target.value)}
-                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm focus:border-emerald-600 focus:outline-none"
+                          className="font-mono-tabular min-h-[40px] w-20 rounded-lg border border-slate-200 px-2 text-center text-sm placeholder:text-slate-300 focus:border-emerald-600 focus:outline-none"
                         />
                       </td>
                       <td className="font-mono-tabular px-3 py-3 text-center text-xs font-semibold text-slate-600">
@@ -504,19 +587,6 @@ export function InputNilaiView({
           </table>
         </div>
       </div>
-
-      {mapelId && studentsInClass.length > 0 ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B5D3B] to-[#117A50] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:brightness-105 whitespace-nowrap"
-          >
-            <Save className="h-4 w-4 text-[#F5DC8E]" />
-            Simpan Semua Nilai
-          </button>
-        </div>
-      ) : null}
 
       <TemplateImportModal
         open={templateOpen}

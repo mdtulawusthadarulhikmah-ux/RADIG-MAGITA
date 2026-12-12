@@ -526,19 +526,23 @@ export function RaportPrintView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Seluruh Siswa Setiap Marhalah
+              {session.role === 'wali_kelas'
+                ? 'Seluruh Siswa Kelas Ini'
+                : 'Seluruh Siswa Setiap Marhalah'}
             </button>
-            <button
-              type="button"
-              onClick={() => setPrintScope('semua_marhalah')}
-              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
-                printScope === 'semua_marhalah'
-                  ? 'bg-gradient-to-r from-[#0B5D3B] to-[#117A50] text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Seluruh Siswa Semua Marhalah
-            </button>
+            {session.role === 'operator' ? (
+              <button
+                type="button"
+                onClick={() => setPrintScope('semua_marhalah')}
+                className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  printScope === 'semua_marhalah'
+                    ? 'bg-gradient-to-r from-[#0B5D3B] to-[#117A50] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Seluruh Siswa Semua Marhalah
+              </button>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-2">

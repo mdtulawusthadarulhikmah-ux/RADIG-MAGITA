@@ -44,8 +44,11 @@ export function getPredikatLabel(predikat: 'A' | 'B' | 'C' | 'D'): string {
   }
 }
 
+let idSeq = 0;
+
 export function createId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  idSeq = (idSeq + 1) % 1000000;
+  return `${prefix}-${Date.now().toString(36)}-${idSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export function getStudentAttendanceSummary(

@@ -1,0 +1,846 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Helpers
+    // -----------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'mdtulawusthadarulhikmah@gmail.com';
+    }
+
+    function hasBinding() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/userBindings/$(request.auth.uid));
+    }
+
+    function myBinding() {
+      return get(/databases/$(database)/documents/userBindings/$(request.auth.uid)).data;
+    }
+
+    function isOperator() {
+      return isBootstrappedAdmin() || (hasBinding() && myBinding().role == 'operator');
+    }
+
+    function myAccountId() {
+      return myBinding().accountId;
+    }
+
+    function hasWaliScope(waliId) {
+      return exists(/databases/$(database)/documents/waliScopes/$(waliId));
+    }
+
+    function waliScope(waliId) {
+      return get(/databases/$(database)/documents/waliScopes/$(waliId)).data;
+    }
+
+    function isActiveWali() {
+      return hasBinding() &&
+        myBinding().role == 'wali_kelas' &&
+        hasWaliScope(myAccountId()) &&
+        waliScope(myAccountId()).active == true;
+    }
+
+    function myWaliClassKey() {
+      return waliScope(myAccountId()).classKey;
+    }
+
+    function hasGuruScope(guruId) {
+      return exists(/databases/$(database)/documents/guruScopes/$(guruId));
+    }
+
+    function guruScope(guruId) {
+      return get(/databases/$(database)/documents/guruScopes/$(guruId)).data;
+    }
+
+    function isActiveGuru() {
+      return hasBinding() &&
+        myBinding().role == 'guru_mapel' &&
+        hasGuruScope(myAccountId()) &&
+        guruScope(myAccountId()).active == true;
+    }
+
+    function myGuruClassKeys() {
+      return guruScope(myAccountId()).assignedClassKeys;
+    }
+
+    function myGuruMapelKeys() {
+      return guruScope(myAccountId()).assignedMapelKeys;
+    }
+
+    function isValidJenjang(val) {
+      return val is string && (val == 'Ula' || val == 'Wustho');
+    }
+
+    function isValidSemester(val) {
+      return val is string && (val == 'Ganjil' || val == 'Genap');
+    }
+
+    function isValidClassKey(val) {
+      return val is string && val.size() >= 4 && val.size() <= 16 && val.matches('^(Ula|Wustho)_[1-6]$');
+    }
+
+    function isValidRole(val) {
+      return val is string && (val == 'operator' || val == 'wali_kelas' || val == 'guru_mapel');
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints
+    // -----------------------------------------------------------------------
+    function isValidIdentitasMap(m) {
+      return m is map &&
+        m.keys().hasAll([
+          'logoDataUrl', 'yayasan', 'judulRaport', 'namaMadrasah',
+          'desaKecamatan', 'tahunAjaranLabel', 'alamat', 'tempat',
+          'tanggalRaport', 'judulOrtu', 'judulWaliKelas', 'kataPengesah',
+          'jabatanKepala', 'labelNip', 'namaKepala', 'nipKepala'
+        ]) &&
+        m.keys().hasOnly([
+          'logoDataUrl', 'yayasan', 'judulRaport', 'namaMadrasah',
+          'desaKecamatan', 'tahunAjaranLabel', 'alamat', 'tempat',
+          'tanggalRaport', 'judulOrtu', 'judulWaliKelas', 'kataPengesah',
+          'jabatanKepala', 'labelNip', 'namaKepala', 'nipKepala'
+        ]) &&
+        m.logoDataUrl is string && m.logoDataUrl.size() <= 100000 &&
+        m.yayasan is string && m.yayasan.size() <= 160 &&
+        m.judulRaport is string && m.judulRaport.size() <= 160 &&
+        m.namaMadrasah is string && m.namaMadrasah.size() <= 160 &&
+        m.desaKecamatan is string && m.desaKecamatan.size() <= 160 &&
+        m.tahunAjaranLabel is string && m.tahunAjaranLabel.size() <= 120 &&
+        m.alamat is string && m.alamat.size() <= 300 &&
+        m.tempat is string && m.tempat.size() <= 80 &&
+        m.tanggalRaport is string && m.tanggalRaport.size() <= 80 &&
+        m.judulOrtu is string && m.judulOrtu.size() <= 80 &&
+        m.judulWaliKelas is string && m.judulWaliKelas.size() <= 80 &&
+        m.kataPengesah is string && m.kataPengesah.size() <= 120 &&
+        m.jabatanKepala is string && m.jabatanKepala.size() <= 120 &&
+        m.labelNip is string && m.labelNip.size() <= 40 &&
+        m.namaKepala is string && m.namaKepala.size() <= 120 &&
+        m.nipKepala is string && m.nipKepala.size() <= 60;
+    }
+
+    function isValidMadrasahSettings(d) {
+      return d.keys().hasAll([
+          'tahunAjaran', 'semesterAktif', 'hariEfektifGanjil', 'hariEfektifGenap',
+          'identitasUla', 'identitasWustho', 'initialized', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'tahunAjaran', 'semesterAktif', 'hariEfektifGanjil', 'hariEfektifGenap',
+          'identitasUla', 'identitasWustho', 'initialized', 'updatedAt'
+        ]) &&
+        d.tahunAjaran is string && d.tahunAjaran.size() >= 4 && d.tahunAjaran.size() <= 32 &&
+        isValidSemester(d.semesterAktif) &&
+        d.hariEfektifGanjil is number && d.hariEfektifGanjil >= 0 && d.hariEfektifGanjil <= 366 &&
+        d.hariEfektifGenap is number && d.hariEfektifGenap >= 0 && d.hariEfektifGenap <= 366 &&
+        isValidIdentitasMap(d.identitasUla) &&
+        isValidIdentitasMap(d.identitasWustho) &&
+        d.initialized is bool &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidUserBinding(d) {
+      return d.keys().hasAll([
+          'uid', 'email', 'role', 'accountId', 'secretDocId',
+          'usernameLower', 'nama', 'jenjang', 'kelas', 'verifierHash', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'uid', 'email', 'role', 'accountId', 'secretDocId',
+          'usernameLower', 'nama', 'jenjang', 'kelas', 'verifierHash', 'updatedAt'
+        ]) &&
+        isValidId(d.uid) &&
+        d.email is string && d.email.size() >= 3 && d.email.size() <= 160 &&
+        isValidRole(d.role) &&
+        isValidId(d.accountId) &&
+        isValidId(d.secretDocId) &&
+        d.usernameLower is string && d.usernameLower.size() >= 1 && d.usernameLower.size() <= 80 &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.jenjang is string && (d.jenjang == '' || isValidJenjang(d.jenjang)) &&
+        d.kelas is number && d.kelas >= 0 && d.kelas <= 6 &&
+        d.verifierHash is string && d.verifierHash.size() >= 6 && d.verifierHash.size() <= 128 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidAccountSecret(d) {
+      return d.keys().hasAll(['role', 'accountId', 'usernameLower', 'verifierHash', 'jenjang', 'kelas', 'updatedAt']) &&
+        d.keys().hasOnly(['role', 'accountId', 'usernameLower', 'verifierHash', 'jenjang', 'kelas', 'updatedAt']) &&
+        isValidRole(d.role) &&
+        isValidId(d.accountId) &&
+        d.usernameLower is string && d.usernameLower.size() >= 1 && d.usernameLower.size() <= 80 &&
+        d.verifierHash is string && d.verifierHash.size() >= 16 && d.verifierHash.size() <= 128 &&
+        d.jenjang is string && (d.jenjang == '' || isValidJenjang(d.jenjang)) &&
+        d.kelas is number && d.kelas >= 0 && d.kelas <= 6 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidOperatorVaultItem(d) {
+      return d.keys().hasAll(['accountId', 'role', 'username', 'password', 'updatedAt']) &&
+        d.keys().hasOnly(['accountId', 'role', 'username', 'password', 'updatedAt']) &&
+        isValidId(d.accountId) &&
+        isValidRole(d.role) &&
+        d.username is string && d.username.size() >= 1 && d.username.size() <= 80 &&
+        d.password is string && d.password.size() >= 1 && d.password.size() <= 120 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPublicDirectory(d) {
+      return d.keys().hasAll(['accountId', 'role', 'nama', 'jenjang', 'kelas', 'updatedAt']) &&
+        d.keys().hasOnly(['accountId', 'role', 'nama', 'jenjang', 'kelas', 'updatedAt']) &&
+        isValidId(d.accountId) &&
+        isValidRole(d.role) &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.jenjang is string && (d.jenjang == '' || isValidJenjang(d.jenjang)) &&
+        d.kelas is number && d.kelas >= 0 && d.kelas <= 6 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidGuruScope(d) {
+      return d.keys().hasAll(['guruId', 'active', 'assignedClassKeys', 'assignedMapelKeys', 'updatedAt']) &&
+        d.keys().hasOnly(['guruId', 'active', 'assignedClassKeys', 'assignedMapelKeys', 'updatedAt']) &&
+        isValidId(d.guruId) &&
+        d.active is bool &&
+        d.assignedClassKeys is list && d.assignedClassKeys.size() <= 30 &&
+        (d.assignedClassKeys.size() == 0 || d.assignedClassKeys[0] is string) &&
+        d.assignedMapelKeys is list && d.assignedMapelKeys.size() <= 100 &&
+        (d.assignedMapelKeys.size() == 0 || d.assignedMapelKeys[0] is string) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidWaliScope(d) {
+      return d.keys().hasAll(['waliId', 'active', 'jenjang', 'kelas', 'classKey', 'updatedAt']) &&
+        d.keys().hasOnly(['waliId', 'active', 'jenjang', 'kelas', 'classKey', 'updatedAt']) &&
+        isValidId(d.waliId) &&
+        d.active is bool &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidWaliPublic(d) {
+      return d.keys().hasAll(['nama', 'nip', 'jenjang', 'kelas', 'classKey', 'updatedAt']) &&
+        d.keys().hasOnly(['nama', 'nip', 'jenjang', 'kelas', 'classKey', 'updatedAt']) &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.nip is string && d.nip.size() <= 60 &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidOperatorProfile(d) {
+      return d.keys().hasAll(['id', 'username', 'nama', 'nip', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'username', 'nama', 'nip', 'updatedAt']) &&
+        isValidId(d.id) &&
+        d.username is string && d.username.size() >= 1 && d.username.size() <= 80 &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.nip is string && d.nip.size() <= 60 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidWaliProfile(d) {
+      return d.keys().hasAll(['id', 'nama', 'nip', 'nik', 'username', 'jenjang', 'kelas', 'classKey', 'noHp', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'nama', 'nip', 'nik', 'username', 'jenjang', 'kelas', 'classKey', 'noHp', 'updatedAt']) &&
+        isValidId(d.id) &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.nip is string && d.nip.size() <= 60 &&
+        d.nik is string && d.nik.size() <= 40 &&
+        d.username is string && d.username.size() >= 1 && d.username.size() <= 80 &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.noHp is string && d.noHp.size() <= 32 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidGuruProfile(d) {
+      return d.keys().hasAll(['id', 'nama', 'nip', 'nik', 'username', 'noHp', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'nama', 'nip', 'nik', 'username', 'noHp', 'updatedAt']) &&
+        isValidId(d.id) &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.nip is string && d.nip.size() <= 60 &&
+        d.nik is string && d.nik.size() <= 40 &&
+        d.username is string && d.username.size() >= 1 && d.username.size() <= 80 &&
+        d.noHp is string && d.noHp.size() <= 32 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidStudent(d) {
+      return d.keys().hasAll(['id', 'nis', 'nisn', 'nama', 'jenisKelamin', 'jenjang', 'kelas', 'classKey', 'namaWali', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'nis', 'nisn', 'nama', 'jenisKelamin', 'jenjang', 'kelas', 'classKey', 'namaWali', 'updatedAt']) &&
+        isValidId(d.id) &&
+        d.nis is string && d.nis.size() >= 1 && d.nis.size() <= 40 &&
+        d.nisn is string && d.nisn.size() <= 40 &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.jenisKelamin is string && (d.jenisKelamin == 'L' || d.jenisKelamin == 'P') &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.namaWali is string && d.namaWali.size() <= 120 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidSubject(d) {
+      return d.keys().hasAll(['id', 'nama', 'kelompok', 'jenjang', 'kelas', 'classKey', 'kkm', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'nama', 'kelompok', 'jenjang', 'kelas', 'classKey', 'kkm', 'updatedAt']) &&
+        isValidId(d.id) &&
+        d.nama is string && d.nama.size() >= 1 && d.nama.size() <= 120 &&
+        d.kelompok is string && d.kelompok.size() >= 1 && d.kelompok.size() <= 60 &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.kkm is number && d.kkm >= 0 && d.kkm <= 100 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(d) {
+      return d.keys().hasAll(['id', 'guruId', 'jenjang', 'kelas', 'classKey', 'mapelId', 'assignmentKey', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'guruId', 'jenjang', 'kelas', 'classKey', 'mapelId', 'assignmentKey', 'updatedAt']) &&
+        isValidId(d.id) &&
+        isValidId(d.guruId) &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        isValidId(d.mapelId) &&
+        d.assignmentKey is string && d.assignmentKey.size() >= 6 && d.assignmentKey.size() <= 160 &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidScore(d) {
+      return d.keys().hasAll([
+          'id', 'studentId', 'mapelId', 'jenjang', 'kelas', 'classKey', 'assignmentKey',
+          'semester', 'tahunAjaran', 'nilaiHarian', 'nilaiUts', 'nilaiUas', 'nilaiAkhir',
+          'predikat', 'catatan', 'updatedBy', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'studentId', 'mapelId', 'jenjang', 'kelas', 'classKey', 'assignmentKey',
+          'semester', 'tahunAjaran', 'nilaiHarian', 'nilaiUts', 'nilaiUas', 'nilaiAkhir',
+          'predikat', 'catatan', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(d.id) &&
+        isValidId(d.studentId) &&
+        isValidId(d.mapelId) &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        d.assignmentKey is string && d.assignmentKey.size() >= 6 && d.assignmentKey.size() <= 160 &&
+        isValidSemester(d.semester) &&
+        d.tahunAjaran is string && d.tahunAjaran.size() >= 4 && d.tahunAjaran.size() <= 32 &&
+        d.nilaiHarian is number && d.nilaiHarian >= 0 && d.nilaiHarian <= 100 &&
+        d.nilaiUts is number && d.nilaiUts >= 0 && d.nilaiUts <= 100 &&
+        d.nilaiUas is number && d.nilaiUas >= 0 && d.nilaiUas <= 100 &&
+        d.nilaiAkhir is number && d.nilaiAkhir >= 0 && d.nilaiAkhir <= 100 &&
+        d.predikat is string && (d.predikat == 'A' || d.predikat == 'B' || d.predikat == 'C' || d.predikat == 'D') &&
+        d.catatan is string && d.catatan.size() <= 400 &&
+        isValidId(d.updatedBy) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyAttendance(d) {
+      return d.keys().hasAll([
+          'id', 'studentId', 'jenjang', 'kelas', 'classKey', 'semester', 'tahunAjaran',
+          'bulan', 'sakit', 'izin', 'alpa', 'updatedBy', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'studentId', 'jenjang', 'kelas', 'classKey', 'semester', 'tahunAjaran',
+          'bulan', 'sakit', 'izin', 'alpa', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(d.id) &&
+        isValidId(d.studentId) &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        isValidSemester(d.semester) &&
+        d.tahunAjaran is string && d.tahunAjaran.size() >= 4 && d.tahunAjaran.size() <= 32 &&
+        d.bulan is string && d.bulan.size() >= 3 && d.bulan.size() <= 24 &&
+        d.sakit is number && d.sakit >= 0 && d.sakit <= 366 &&
+        d.izin is number && d.izin >= 0 && d.izin <= 366 &&
+        d.alpa is number && d.alpa >= 0 && d.alpa <= 366 &&
+        isValidId(d.updatedBy) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceNote(d) {
+      return d.keys().hasAll([
+          'id', 'studentId', 'jenjang', 'kelas', 'classKey', 'semester', 'tahunAjaran',
+          'sakit', 'izin', 'alpa', 'manualTotal', 'sikapSpiritual', 'sikapSosial',
+          'catatanWali', 'keputusanNaik', 'updatedBy', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'studentId', 'jenjang', 'kelas', 'classKey', 'semester', 'tahunAjaran',
+          'sakit', 'izin', 'alpa', 'manualTotal', 'sikapSpiritual', 'sikapSosial',
+          'catatanWali', 'keputusanNaik', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(d.id) &&
+        isValidId(d.studentId) &&
+        isValidJenjang(d.jenjang) &&
+        d.kelas is number && d.kelas >= 1 && d.kelas <= 6 &&
+        isValidClassKey(d.classKey) &&
+        isValidSemester(d.semester) &&
+        d.tahunAjaran is string && d.tahunAjaran.size() >= 4 && d.tahunAjaran.size() <= 32 &&
+        d.sakit is number && d.sakit >= 0 && d.sakit <= 366 &&
+        d.izin is number && d.izin >= 0 && d.izin <= 366 &&
+        d.alpa is number && d.alpa >= 0 && d.alpa <= 366 &&
+        d.manualTotal is bool &&
+        d.sikapSpiritual is string && d.sikapSpiritual.size() <= 300 &&
+        d.sikapSosial is string && d.sikapSosial.size() <= 300 &&
+        d.catatanWali is string && d.catatanWali.size() <= 600 &&
+        d.keputusanNaik is string && d.keputusanNaik.size() <= 120 &&
+        isValidId(d.updatedBy) &&
+        d.updatedAt is timestamp;
+    }
+
+    // Secret verification helper (uses internal get() bypassing client read restriction)
+    function matchesAccountSecret(secretDocId, role, accountId, verifierHash, jenjang, kelas) {
+      return exists(/databases/$(database)/documents/accountSecrets/$(secretDocId)) &&
+        get(/databases/$(database)/documents/accountSecrets/$(secretDocId)).data.role == role &&
+        get(/databases/$(database)/documents/accountSecrets/$(secretDocId)).data.accountId == accountId &&
+        get(/databases/$(database)/documents/accountSecrets/$(secretDocId)).data.verifierHash == verifierHash &&
+        (role != 'wali_kelas' || (
+          get(/databases/$(database)/documents/accountSecrets/$(secretDocId)).data.jenjang == jenjang &&
+          get(/databases/$(database)/documents/accountSecrets/$(secretDocId)).data.kelas == kelas
+        ));
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection Rules
+    // -----------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isVerifiedUser();
+      allow list, write: if false;
+    }
+
+    match /madrasahSettings/{settingId} {
+      allow get: if isVerifiedUser() && isValidId(settingId);
+      allow list: if false;
+      allow create: if isOperator() &&
+        isValidId(settingId) &&
+        isValidMadrasahSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(settingId) &&
+        isValidMadrasahSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'tahunAjaran', 'semesterAktif', 'hariEfektifGanjil', 'hariEfektifGenap',
+          'identitasUla', 'identitasWustho', 'initialized', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /userBindings/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isOperator());
+      allow list: if isOperator();
+      allow create, update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidUserBinding(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == uid || isOperator()) &&
+        (
+          (incoming().role == 'operator' && (
+            isBootstrappedAdmin() ||
+            matchesAccountSecret(incoming().secretDocId, 'operator', incoming().accountId, incoming().verifierHash, '', 0)
+          )) ||
+          (incoming().role == 'wali_kelas' &&
+            matchesAccountSecret(incoming().secretDocId, 'wali_kelas', incoming().accountId, incoming().verifierHash, incoming().jenjang, incoming().kelas)) ||
+          (incoming().role == 'guru_mapel' &&
+            matchesAccountSecret(incoming().secretDocId, 'guru_mapel', incoming().accountId, incoming().verifierHash, '', 0))
+        );
+      allow delete: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isOperator());
+    }
+
+    match /accountSecrets/{secretId} {
+      allow get: if isOperator() && isValidId(secretId);
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(secretId) &&
+        isValidAccountSecret(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(secretId) &&
+        isValidAccountSecret(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'role', 'accountId', 'usernameLower', 'verifierHash', 'jenjang', 'kelas', 'updatedAt'
+        ]);
+      allow delete: if isOperator() && isValidId(secretId);
+    }
+
+    match /operatorVault/{accountId} {
+      allow get: if isOperator() && isValidId(accountId);
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(accountId) &&
+        isValidOperatorVaultItem(incoming()) &&
+        incoming().accountId == accountId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(accountId) &&
+        isValidOperatorVaultItem(incoming()) &&
+        incoming().accountId == existing().accountId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'username', 'password', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(accountId);
+    }
+
+    match /publicDirectory/{lookupId} {
+      allow get: if isVerifiedUser() && isValidId(lookupId);
+      allow list: if false;
+      allow create: if isOperator() &&
+        isValidId(lookupId) &&
+        isValidPublicDirectory(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(lookupId) &&
+        isValidPublicDirectory(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'role', 'nama', 'jenjang', 'kelas', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(lookupId);
+    }
+
+    match /guruScopes/{guruId} {
+      allow get: if isVerifiedUser() && isValidId(guruId) && (isOperator() || myAccountId() == guruId);
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(guruId) &&
+        isValidGuruScope(incoming()) &&
+        incoming().guruId == guruId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(guruId) &&
+        isValidGuruScope(incoming()) &&
+        incoming().guruId == existing().guruId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['active', 'assignedClassKeys', 'assignedMapelKeys', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(guruId);
+    }
+
+    match /waliScopes/{waliId} {
+      allow get: if isVerifiedUser() && isValidId(waliId) && (isOperator() || myAccountId() == waliId);
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(waliId) &&
+        isValidWaliScope(incoming()) &&
+        incoming().waliId == waliId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(waliId) &&
+        isValidWaliScope(incoming()) &&
+        incoming().waliId == existing().waliId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['active', 'jenjang', 'kelas', 'classKey', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(waliId);
+    }
+
+    match /waliPublic/{classKey} {
+      allow get: if isVerifiedUser() &&
+        isValidId(classKey) &&
+        (isOperator() || (isActiveWali() && classKey == myWaliClassKey()));
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(classKey) &&
+        isValidWaliPublic(incoming()) &&
+        incoming().classKey == classKey &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(classKey) &&
+        isValidWaliPublic(incoming()) &&
+        incoming().classKey == existing().classKey &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'nip', 'jenjang', 'kelas', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(classKey);
+    }
+
+    match /operatorProfiles/{opId} {
+      allow get: if isOperator() && isValidId(opId);
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(opId) &&
+        isValidOperatorProfile(incoming()) &&
+        incoming().id == opId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(opId) &&
+        isValidOperatorProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'nama', 'nip', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(opId);
+    }
+
+    match /waliProfiles/{waliId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(waliId) &&
+        (isOperator() || (isActiveWali() && myAccountId() == waliId));
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(waliId) &&
+        isValidWaliProfile(incoming()) &&
+        incoming().id == waliId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(waliId) &&
+        isValidWaliProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'nip', 'nik', 'username', 'jenjang', 'kelas', 'classKey', 'noHp', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(waliId);
+    }
+
+    match /guruProfiles/{guruId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(guruId) &&
+        (isOperator() || (isActiveGuru() && myAccountId() == guruId));
+      allow list: if isOperator();
+      allow create: if isOperator() &&
+        isValidId(guruId) &&
+        isValidGuruProfile(incoming()) &&
+        incoming().id == guruId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(guruId) &&
+        isValidGuruProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'nip', 'nik', 'username', 'noHp', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(guruId);
+    }
+
+    match /students/{studentId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(studentId) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().classKey in myGuruClassKeys())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey()) ||
+          (isActiveGuru() && resource.data.classKey in myGuruClassKeys())
+        );
+      allow create: if isOperator() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().id == studentId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'nisn', 'nama', 'jenisKelamin', 'jenjang', 'kelas', 'classKey', 'namaWali', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(studentId);
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(subjectId) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().classKey in myGuruClassKeys())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey()) ||
+          (isActiveGuru() && resource.data.classKey in myGuruClassKeys())
+        );
+      allow create: if isOperator() &&
+        isValidId(subjectId) &&
+        isValidSubject(incoming()) &&
+        incoming().id == subjectId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(subjectId) &&
+        isValidSubject(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kelompok', 'jenjang', 'kelas', 'classKey', 'kkm', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(subjectId);
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(assignmentId) &&
+        (
+          isOperator() ||
+          (isActiveGuru() && existing().guruId == myAccountId()) ||
+          (isActiveWali() && existing().classKey == myWaliClassKey())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveGuru() && resource.data.guruId == myAccountId()) ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey())
+        );
+      allow create: if isOperator() &&
+        isValidId(assignmentId) &&
+        isValidAssignment(incoming()) &&
+        incoming().id == assignmentId &&
+        incoming().updatedAt == request.time;
+      allow update: if isOperator() &&
+        isValidId(assignmentId) &&
+        isValidAssignment(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['guruId', 'jenjang', 'kelas', 'classKey', 'mapelId', 'assignmentKey', 'updatedAt']);
+      allow delete: if isOperator() && isValidId(assignmentId);
+    }
+
+    match /scores/{scoreId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(scoreId) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().assignmentKey in myGuruMapelKeys())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey()) ||
+          (isActiveGuru() && resource.data.assignmentKey in myGuruMapelKeys())
+        );
+      allow create: if isVerifiedUser() &&
+        isValidId(scoreId) &&
+        isValidScore(incoming()) &&
+        incoming().id == scoreId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isOperator() ||
+          (isActiveWali() && incoming().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && incoming().assignmentKey in myGuruMapelKeys())
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(scoreId) &&
+        isValidScore(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().mapelId == existing().mapelId &&
+        incoming().classKey == existing().classKey &&
+        incoming().assignmentKey == existing().assignmentKey &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nilaiHarian', 'nilaiUts', 'nilaiUas', 'nilaiAkhir', 'predikat', 'catatan', 'updatedBy', 'updatedAt'
+        ]) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().assignmentKey in myGuruMapelKeys())
+        );
+      allow delete: if isOperator() && isValidId(scoreId);
+    }
+
+    match /monthlyAttendance/{maId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(maId) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().classKey in myGuruClassKeys())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey()) ||
+          (isActiveGuru() && resource.data.classKey in myGuruClassKeys())
+        );
+      allow create: if isVerifiedUser() &&
+        isValidId(maId) &&
+        isValidMonthlyAttendance(incoming()) &&
+        incoming().id == maId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isOperator() ||
+          (isActiveWali() && incoming().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && incoming().classKey in myGuruClassKeys())
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(maId) &&
+        isValidMonthlyAttendance(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().classKey == existing().classKey &&
+        incoming().bulan == existing().bulan &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['sakit', 'izin', 'alpa', 'updatedBy', 'updatedAt']) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey()) ||
+          (isActiveGuru() && existing().classKey in myGuruClassKeys())
+        );
+      allow delete: if isOperator() && isValidId(maId);
+    }
+
+    match /attendanceNotes/{attId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(attId) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey())
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isOperator() ||
+          (isActiveWali() && resource.data.classKey == myWaliClassKey())
+        );
+      allow create: if isVerifiedUser() &&
+        isValidId(attId) &&
+        isValidAttendanceNote(incoming()) &&
+        incoming().id == attId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isOperator() ||
+          (isActiveWali() && incoming().classKey == myWaliClassKey())
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(attId) &&
+        isValidAttendanceNote(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().classKey == existing().classKey &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sakit', 'izin', 'alpa', 'manualTotal', 'sikapSpiritual', 'sikapSosial',
+          'catatanWali', 'keputusanNaik', 'updatedBy', 'updatedAt'
+        ]) &&
+        (
+          isOperator() ||
+          (isActiveWali() && existing().classKey == myWaliClassKey())
+        );
+      allow delete: if isOperator() && isValidId(attId);
+    }
+  }
+}

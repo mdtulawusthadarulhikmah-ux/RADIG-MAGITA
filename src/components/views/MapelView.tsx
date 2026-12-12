@@ -1,15 +1,24 @@
 import {Pencil, Trash2, X} from 'lucide-react';
 import {FormEvent, useMemo, useState} from 'react';
 import {AppData, Jenjang, Subject} from '../../types/madita';
-import {normalizeJenjang, pickField} from '../../utils/excelTemplate';
+import {
+  normalizeCompareText,
+  normalizeJenjang,
+  parseKelasNumber,
+  parseNumberSafe,
+  pickField,
+} from '../../utils/excelTemplate';
 import {createId, getAvailableKelas} from '../../utils/raportHelpers';
 import {ConfirmModal} from '../ConfirmModal';
 import {MasterCrudToolbar} from '../MasterCrudToolbar';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface MapelViewProps {
   data: AppData;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -57,84 +66,119 @@ export function MapelView({data, onUpdateData, onNotify}: MapelViewProps) {
     });
   }, [data.subjects, search, filterJenjang, filterKelas]);
 
-  const handleSave = (e: FormEvent) => {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!form.nama.trim()) {
       onNotify('error', 'Nama Mapel wajib diisi');
       return;
     }
 
-    onUpdateData((prev) => {
-      const payload: Subject = {
-        id: form.id || createId('mp'),
-        nama: form.nama.trim(),
-        kelompok: form.kelompok.trim() || 'Umum',
-        jenjang: form.jenjang,
-        kelas: form.kelas,
-        kkm: Math.min(100, Math.max(0, Number(form.kkm) || 75)),
-      };
-      const exists = prev.subjects.some((m) => m.id === payload.id);
-      return {
-        ...prev,
-        subjects: exists
-          ? prev.subjects.map((m) => (m.id === payload.id ? payload : m))
-          : [...prev.subjects, payload],
-      };
-    });
+    try {
+      await onUpdateData(
+        (prev) => {
+          const payload: Subject = {
+            id: form.id || createId('mp'),
+            nama: form.nama.trim(),
+            kelompok: form.kelompok.trim() || 'Umum',
+            jenjang: form.jenjang,
+            kelas: form.kelas,
+            kkm: Math.min(100, Math.max(0, Number(form.kkm) || 75)),
+          };
+          const exists = prev.subjects.some((m) => m.id === payload.id);
+          return {
+            ...prev,
+            subjects: exists
+              ? prev.subjects.map((m) => (m.id === payload.id ? payload : m))
+              : [...prev.subjects, payload],
+          };
+        },
+        {rethrow: true},
+      );
 
-    onNotify('success', form.id ? 'Mata pelajaran diperbarui' : 'Mata pelajaran ditambahkan', form.nama);
-    setFormOpen(false);
+      onNotify('success', form.id ? 'Mata pelajaran diperbarui' : 'Mata pelajaran ditambahkan', form.nama);
+      setFormOpen(false);
+    } catch {
+      // Notifikasi error ditangani oleh handler sinkronisasi Firebase
+    }
   };
 
-  const handleDeleteConfirmed = () => {
+  const handleDeleteConfirmed = async () => {
     if (!confirmDelete) return;
+    const count = confirmDelete.ids.length;
     const targetSet = new Set(confirmDelete.ids);
-    onUpdateData((prev) => ({
-      ...prev,
-      subjects: prev.subjects.filter((m) => !targetSet.has(m.id)),
-      assignments: prev.assignments.filter((a) => !targetSet.has(a.mapelId)),
-      scores: prev.scores.filter((sc) => !targetSet.has(sc.mapelId)),
-    }));
-    setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
-    onNotify('success', 'Mata pelajaran dihapus', `${confirmDelete.ids.length} mapel dihapus.`);
-    setConfirmDelete(null);
+    try {
+      await onUpdateData(
+        (prev) => ({
+          ...prev,
+          subjects: prev.subjects.filter((m) => !targetSet.has(m.id)),
+          assignments: prev.assignments.filter((a) => !targetSet.has(a.mapelId)),
+          scores: prev.scores.filter((sc) => !targetSet.has(sc.mapelId)),
+        }),
+        {rethrow: true},
+      );
+      setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
+      onNotify('success', 'Mata pelajaran dihapus', `${count} mapel dihapus.`);
+      setConfirmDelete(null);
+    } catch {
+      // Pertahankan modal konfirmasi bila gagal menyimpan ke server
+    }
   };
 
-  const handleImportRows = (rows: Record<string, string>[]) => {
+  const handleImportRows = async (rows: Record<string, string>[]): Promise<ImportSummaryResult> => {
     let added = 0;
     let updated = 0;
     let skipped = 0;
 
-    onUpdateData((prev) => {
-      const list = [...prev.subjects];
-      for (const row of rows) {
-        const nama = pickField(row, ['nama mata pelajaran', 'nama_mapel', 'nama mapel', 'mapel']);
-        if (!nama) {
-          skipped++;
-          continue;
-        }
-        const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang']));
-        const maxK = jenjang === 'Wustho' ? 3 : 6;
-        const kelas = Math.min(maxK, Math.max(1, Number(pickField(row, ['kelas'])) || 1));
-        const kelompok = pickField(row, ['kelompok']) || 'Umum';
-        const kkm = Math.min(100, Math.max(0, Number(pickField(row, ['kkm'])) || 75));
+    try {
+      await onUpdateData((prev) => {
+        const list = [...prev.subjects];
+        for (const row of rows) {
+          const nama = pickField(
+            row,
+            ['nama mata pelajaran', 'nama_mapel', 'nama mapel', 'mata pelajaran', 'mapel', 'kitab'],
+            ['guru', 'pengajar'],
+          ).trim();
+          if (!nama) {
+            skipped++;
+            continue;
+          }
+          const jenjang = normalizeJenjang(pickField(row, ['marhalah', 'jenjang', 'tingkat']));
+          const kelas = parseKelasNumber(pickField(row, ['kelas', 'kls']), jenjang);
+          const kelompok =
+            pickField(row, ['kelompok', 'kategori', 'rumpun']).trim() || 'Umum';
+          const kkm = Math.min(
+            100,
+            Math.max(0, Math.round(parseNumberSafe(pickField(row, ['kkm', 'kbm', 'nilai minimal']), 75))),
+          );
 
-        const idx = list.findIndex(
-          (m) => m.nama.toLowerCase() === nama.toLowerCase() && m.jenjang === jenjang && m.kelas === kelas,
-        );
-        if (idx >= 0) {
-          list[idx] = {...list[idx], kelompok, kkm};
-          updated++;
-        } else {
-          list.push({id: createId('mp'), nama, kelompok, jenjang, kelas, kkm});
-          added++;
+          const normNama = normalizeCompareText(nama);
+          const idx = list.findIndex(
+            (m) =>
+              normalizeCompareText(m.nama) === normNama &&
+              m.jenjang === jenjang &&
+              m.kelas === kelas,
+          );
+          if (idx >= 0) {
+            list[idx] = {...list[idx], nama, kelompok, kkm};
+            updated++;
+          } else {
+            list.push({id: createId('mp'), nama, kelompok, jenjang, kelas, kkm});
+            added++;
+          }
         }
-      }
-      return {...prev, subjects: list};
-    });
+        return {...prev, subjects: list};
+      }, {rethrow: true});
 
-    onNotify('success', 'Impor Mapel Selesai', `${added} ditambah, ${updated} diperbarui.`);
-    return {added, updated, skipped};
+      onNotify('success', 'Impor Mapel Selesai', `${added} ditambah, ${updated} diperbarui.`);
+      return {added, updated, skipped};
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan mata pelajaran ke database.',
+      };
+    }
   };
 
   const allSelected = filtered.length > 0 && filtered.every((m) => selectedIds.includes(m.id));

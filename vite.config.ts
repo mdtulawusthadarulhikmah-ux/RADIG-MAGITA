@@ -31,6 +31,12 @@ export default defineConfig(() => {
       port: 3000,
       host: '0.0.0.0',
       hmr: false,
+      allowedHosts: true as const,
+    },
+    preview: {
+      port: 3000,
+      host: '0.0.0.0',
+      allowedHosts: true as const,
     },
   };
 });

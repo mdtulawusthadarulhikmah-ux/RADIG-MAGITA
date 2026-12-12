@@ -1,33 +1,46 @@
 import {
   ArrowRight,
   BookOpen,
-  CalendarCheck,
+  ClipboardCheck,
   ClipboardList,
   GraduationCap,
-  Home,
-  PenLine,
-  Printer,
-  TableProperties,
   Users,
 } from 'lucide-react';
-import {ActiveTab, AppData, AuthSession, Jenjang} from '../../types/madita';
+import {AppData, AuthSession, Jenjang} from '../../types/madita';
 import {AnimatedSantriHero} from '../AnimatedSantriHero';
 
 interface DashboardOverviewProps {
   data: AppData;
   session: AuthSession;
-  onNavigate: (tab: ActiveTab) => void;
   onSelectGuruAssignment: (target: {jenjang: Jenjang; kelas: number; mapelId: string}) => void;
 }
 
 export function DashboardOverview({
   data,
   session,
-  onNavigate,
   onSelectGuruAssignment,
 }: DashboardOverviewProps) {
   const ulaStudents = data.students.filter((s) => s.jenjang === 'Ula').length;
   const wusthoStudents = data.students.filter((s) => s.jenjang === 'Wustho').length;
+
+  const waliStudents =
+    session.role === 'wali_kelas' && session.jenjang && session.kelas
+      ? data.students.filter((s) => s.jenjang === session.jenjang && s.kelas === session.kelas)
+      : [];
+  const waliSubjects =
+    session.role === 'wali_kelas' && session.jenjang && session.kelas
+      ? data.subjects.filter((m) => m.jenjang === session.jenjang && m.kelas === session.kelas)
+      : [];
+  const waliCompletedScores =
+    session.role === 'wali_kelas'
+      ? data.scores.filter(
+          (sc) =>
+            sc.semester === data.settings.semesterAktif &&
+            sc.tahunAjaran === data.settings.tahunAjaran &&
+            waliStudents.some((st) => st.id === sc.studentId),
+        ).length
+      : 0;
+  const waliExpectedScores = waliStudents.length * waliSubjects.length;
 
   const myAssignments =
     session.role === 'guru_mapel'
@@ -56,111 +69,135 @@ export function DashboardOverview({
           })
       : [];
 
-  const bigMenuCards: {
-    id: ActiveTab;
-    title: string;
-    icon: typeof Home;
-  }[] = [
-    {id: 'dashboard', title: 'Beranda', icon: Home},
-    {id: 'absensi', title: 'Absensi', icon: CalendarCheck},
-    {id: 'input_nilai', title: 'Nilai', icon: PenLine},
-    {id: 'leger', title: 'Leger', icon: TableProperties},
-    {id: 'raport', title: 'Raport', icon: Printer},
-  ];
+  const roleLabel =
+    session.role === 'operator'
+      ? 'Operator Madrasah'
+      : session.role === 'wali_kelas'
+        ? `Wali Kelas MDT. ${session.jenjang} Kelas ${session.kelas}`
+        : 'Guru Mata Pelajaran';
+
+  const semesterLabel = `TA ${data.settings.tahunAjaran} · Semester ${
+    data.settings.semesterAktif === 'Ganjil' ? '1 (Ganjil)' : '2 (Genap)'
+  }`;
 
   return (
     <div className="space-y-6">
-      <AnimatedSantriHero />
+      <AnimatedSantriHero
+        variant="dashboard"
+        userName={session.nama}
+        roleLabel={roleLabel}
+        semesterLabel={semesterLabel}
+      />
 
-      {/* 5 MENU KARTU BESAR: Beranda, Absensi, Nilai, Leger, Raport */}
-      <section aria-label="Menu Utama">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          {bigMenuCards.map((card) => {
-            const IconComp = card.icon;
-            const isHome = card.id === 'dashboard';
-            return (
-              <button
-                key={card.id}
-                type="button"
-                onClick={() => onNavigate(card.id)}
-                className={`group flex min-h-[116px] flex-col items-center justify-center gap-3 rounded-2xl border p-5 text-center transition-all hover:-translate-y-0.5 ${
-                  isHome
-                    ? 'border-[#C9A227]/60 bg-gradient-to-br from-[#0B5D3B] to-[#117A50] text-white shadow-md'
-                    : 'border-[#0B5D3B]/15 bg-gradient-to-b from-white to-[#F4F9F6] text-slate-900 shadow-xs hover:border-[#C9A227] hover:shadow-md'
-                }`}
-              >
-                <div
-                  className={`flex h-12 w-12 items-center justify-center rounded-xl transition-all ${
-                    isHome
-                      ? 'bg-[#C9A227] text-[#063824]'
-                      : 'bg-gradient-to-br from-[#0B5D3B] to-[#117A50] text-[#F5DC8E] group-hover:scale-105'
-                  }`}
-                >
-                  <IconComp className="h-5 w-5" />
-                </div>
-                <div className="text-base font-bold tracking-wide">{card.title}</div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Ringkasan Angka Operator (Bersih tanpa kalimat panjang) */}
+      {/* Ringkasan Angka Operator */}
       {session.role === 'operator' ? (
         <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[#0B5D3B]/10 bg-gradient-to-br from-white to-[#F2F8F4] p-5 shadow-xs">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Santri Ula</span>
+              <span className="text-xs font-medium text-slate-500">Santri Ula</span>
               <Users className="h-4 w-4 text-[#0B5D3B]" />
             </div>
-            <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#0B5D3B]">{ulaStudents}</p>
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
+              {ulaStudents}
+            </p>
           </div>
-          <div className="rounded-2xl border border-[#0B5D3B]/10 bg-gradient-to-br from-white to-[#F2F8F4] p-5 shadow-xs">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Santri Wustho</span>
+              <span className="text-xs font-medium text-slate-500">Santri Wustho</span>
               <GraduationCap className="h-4 w-4 text-[#0B5D3B]" />
             </div>
-            <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#0B5D3B]">
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
               {wusthoStudents}
             </p>
           </div>
-          <div className="rounded-2xl border border-[#0B5D3B]/10 bg-gradient-to-br from-white to-[#F2F8F4] p-5 shadow-xs">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Mapel</span>
+              <span className="text-xs font-medium text-slate-500">Mata Pelajaran</span>
               <BookOpen className="h-4 w-4 text-[#0B5D3B]" />
             </div>
-            <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#0B5D3B]">
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
               {data.subjects.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-[#C9A227]/30 bg-gradient-to-br from-white to-[#FCF9EE] p-5 shadow-xs">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Guru &amp; Wali</span>
-              <ClipboardList className="h-4 w-4 text-[#C9A227]" />
+              <span className="text-xs font-medium text-slate-500">Guru &amp; Wali</span>
+              <ClipboardList className="h-4 w-4 text-[#B88A1E]" />
             </div>
-            <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#0B5D3B]">
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
               {data.guruList.length + data.waliKelasList.length}
             </p>
           </div>
         </section>
       ) : null}
 
-      {/* Daftar Langsung Penugasan Guru Mapel (1x Login Lintas Ula & Wustho) */}
+      {/* Ringkasan Kelas Binaan Wali Kelas */}
+      {session.role === 'wali_kelas' ? (
+        <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-500">Santri Kelas Binaan</span>
+              <Users className="h-4 w-4 text-[#0B5D3B]" />
+            </div>
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
+              {waliStudents.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              MDT. {session.jenjang} Kelas {session.kelas}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-500">Mata Pelajaran Kelas</span>
+              <BookOpen className="h-4 w-4 text-[#0B5D3B]" />
+            </div>
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
+              {waliSubjects.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">Kurikulum aktif kelas ini</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-500">Nilai Terisi Semester Ini</span>
+              <ClipboardCheck className="h-4 w-4 text-[#B88A1E]" />
+            </div>
+            <p className="font-mono-tabular mt-2 text-2xl font-semibold text-slate-900">
+              {waliCompletedScores}
+              <span className="text-sm font-normal text-slate-400"> / {waliExpectedScores}</span>
+            </p>
+            <p className="mt-1 text-xs text-slate-500">Rekap otomatis dari Guru Mapel</p>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Daftar Langsung Penugasan Guru Mapel */}
       {session.role === 'guru_mapel' && myAssignments.length > 0 ? (
-        <section className="rounded-2xl border border-[#0B5D3B]/15 bg-white p-5 shadow-xs">
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6">
+          <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="font-display text-lg font-semibold text-slate-900">
+                Daftar Kelas &amp; Mata Pelajaran Diampu
+              </h3>
+              <p className="text-xs text-slate-500">
+                Pilih mata pelajaran di bawah ini untuk langsung mengisi nilai santri.
+              </p>
+            </div>
+          </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {myAssignments.map(({assignment, subjectName, totalSantri, scoredCount}) => (
               <div
                 key={assignment.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-[#F6FAF7] to-white p-4 transition-colors hover:border-[#C9A227]"
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-[#FAFBFA] p-4 transition-colors hover:border-[#0B5D3B]/45 hover:bg-white"
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#0B5D3B]">
+                  <p className="text-xs font-medium text-[#0B5D3B]">
                     MDT. {assignment.jenjang} · Kelas {assignment.kelas}
                   </p>
-                  <h4 className="truncate text-sm font-bold text-slate-900">{subjectName}</h4>
+                  <h4 className="mt-0.5 truncate text-sm font-semibold text-slate-900">
+                    {subjectName}
+                  </h4>
                   <p className="font-mono-tabular mt-1 text-xs text-slate-500">
-                    {scoredCount}/{totalSantri} santri
+                    {scoredCount}/{totalSantri} santri dinilai
                   </p>
                 </div>
                 <button
@@ -172,9 +209,9 @@ export function DashboardOverview({
                       mapelId: assignment.mapelId,
                     })
                   }
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0B5D3B] to-[#117A50] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-105 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#094C30] whitespace-nowrap shrink-0"
                 >
-                  Nilai
+                  Isi Nilai
                   <ArrowRight className="h-3.5 w-3.5 text-[#F5DC8E]" />
                 </button>
               </div>

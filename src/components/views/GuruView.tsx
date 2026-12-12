@@ -1,15 +1,23 @@
-import {FileSpreadsheet, Link2, Pencil, Plus, Trash2, UserPlus, X} from 'lucide-react';
+import {FileSpreadsheet, Link2, Pencil, Plus, RotateCcw, Trash2, UserPlus, X} from 'lucide-react';
 import {FormEvent, useMemo, useState} from 'react';
 import {AppData, Guru, Jenjang, TeachingAssignment} from '../../types/madita';
-import {normalizeJenjang, pickField} from '../../utils/excelTemplate';
+import {
+  normalizeCompareText,
+  normalizeJenjang,
+  parseKelasNumber,
+  pickField,
+} from '../../utils/excelTemplate';
 import {createId, getAvailableKelas} from '../../utils/raportHelpers';
 import {ConfirmModal} from '../ConfirmModal';
 import {MasterCrudToolbar} from '../MasterCrudToolbar';
-import {TemplateImportModal} from '../TemplateImportModal';
+import {ImportSummaryResult, TemplateImportModal} from '../TemplateImportModal';
 
 interface GuruViewProps {
   data: AppData;
-  onUpdateData: (updater: (prev: AppData) => AppData) => void;
+  onUpdateData: (
+    updater: (prev: AppData) => AppData,
+    options?: {rethrow?: boolean},
+  ) => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -114,7 +122,7 @@ export function GuruView({data, onUpdateData, onNotify}: GuruViewProps) {
     setAssignFormOpen(true);
   };
 
-  const handleSaveGuru = (e: FormEvent) => {
+  const handleSaveGuru = async (e: FormEvent) => {
     e.preventDefault();
     const uname = guruForm.username.trim();
     if (!guruForm.nama.trim() || !uname || !guruForm.password.trim()) {
@@ -125,40 +133,66 @@ export function GuruView({data, onUpdateData, onNotify}: GuruViewProps) {
       onNotify('error', 'Username tidak valid', 'Username tidak boleh mengandung spasi.');
       return;
     }
+    const lowerUname = uname.toLowerCase();
     const dupUname = data.guruList.find(
-      (g) => g.username.toLowerCase() === uname.toLowerCase() && g.id !== guruForm.id,
+      (g) => g.username.toLowerCase() === lowerUname && g.id !== guruForm.id,
     );
     if (dupUname) {
-      onNotify('error', 'Username sudah digunakan', `Username "${uname}" sudah dipakai.`);
+      onNotify('error', 'Username sudah digunakan', `Username "${uname}" sudah dipakai guru lain.`);
+      return;
+    }
+    const waliConflict = data.waliKelasList.find((w) => w.username.toLowerCase() === lowerUname);
+    if (waliConflict) {
+      onNotify(
+        'error',
+        'Akun Guru & Wali Kelas Harus Terpisah',
+        `Username "${uname}" sudah dipakai akun Wali Kelas (${waliConflict.nama}). Gunakan username & password berbeda untuk akun Guru Mapel.`,
+      );
+      return;
+    }
+    const opConflict = data.operatorUsers.find((o) => o.username.toLowerCase() === lowerUname);
+    if (opConflict) {
+      onNotify(
+        'error',
+        'Username tidak tersedia',
+        `Username "${uname}" tidak dapat digunakan. Silakan pilih username lain.`,
+      );
       return;
     }
 
     const savedId = guruForm.id || createId('gr');
-    onUpdateData((prev) => {
-      const payload: Guru = {
-        id: savedId,
-        nama: guruForm.nama.trim(),
-        nip: guruForm.nip.trim(),
-        nik: guruForm.nik.trim(),
-        username: uname,
-        password: guruForm.password.trim(),
-        noHp: guruForm.noHp.trim(),
-      };
-      const exists = prev.guruList.some((g) => g.id === payload.id);
-      return {
-        ...prev,
-        guruList: exists
-          ? prev.guruList.map((g) => (g.id === payload.id ? payload : g))
-          : [...prev.guruList, payload],
-      };
-    });
+    try {
+      await onUpdateData(
+        (prev) => {
+          const payload: Guru = {
+            id: savedId,
+            nama: guruForm.nama.trim(),
+            nip: guruForm.nip.trim(),
+            nik: guruForm.nik.trim(),
+            username: uname,
+            password: guruForm.password.trim(),
+            noHp: guruForm.noHp.trim(),
+          };
+          const exists = prev.guruList.some((g) => g.id === payload.id);
+          return {
+            ...prev,
+            guruList: exists
+              ? prev.guruList.map((g) => (g.id === payload.id ? payload : g))
+              : [...prev.guruList, payload],
+          };
+        },
+        {rethrow: true},
+      );
 
-    if (!assignGuruId) setAssignGuruId(savedId);
-    onNotify('success', guruForm.id ? 'Data Guru diperbarui' : 'Guru Mapel ditambahkan', guruForm.nama);
-    setGuruFormOpen(false);
+      if (!assignGuruId) setAssignGuruId(savedId);
+      onNotify('success', guruForm.id ? 'Data Guru diperbarui' : 'Guru Mapel ditambahkan', guruForm.nama);
+      setGuruFormOpen(false);
+    } catch {
+      // Notifikasi error ditangani oleh handler sinkronisasi Firebase
+    }
   };
 
-  const handleSaveAssignment = (e: FormEvent) => {
+  const handleSaveAssignment = async (e: FormEvent) => {
     e.preventDefault();
     if (!assignGuruId || !assignMapelId) {
       onNotify('error', 'Data belum lengkap', 'Pilih Guru dan Mata Pelajaran terlebih dahulu.');
@@ -182,117 +216,229 @@ export function GuruView({data, onUpdateData, onNotify}: GuruViewProps) {
       kelas: assignKelas,
       mapelId: assignMapelId,
     };
-    onUpdateData((prev) => ({
-      ...prev,
-      assignments: [...prev.assignments, nextItem],
-    }));
-    onNotify('success', 'Penugasan Mapel disimpan', 'Langsung aktif pada login Guru Mapel.');
-    setAssignFormOpen(false);
-  };
-
-  const handleDeleteConfirmed = () => {
-    if (!confirmDelete) return;
-    const targetSet = new Set(confirmDelete.ids);
-    if (confirmDelete.mode === 'guru') {
-      onUpdateData((prev) => ({
-        ...prev,
-        guruList: prev.guruList.filter((g) => !targetSet.has(g.id)),
-        assignments: prev.assignments.filter((a) => !targetSet.has(a.guruId)),
-      }));
-      setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
-      onNotify('success', 'Guru dihapus', `${confirmDelete.ids.length} akun guru & penugasannya dihapus.`);
-    } else {
-      onUpdateData((prev) => ({
-        ...prev,
-        assignments: prev.assignments.filter((a) => !targetSet.has(a.id)),
-      }));
-      setSelectedAssignIds((prev) => prev.filter((id) => !targetSet.has(id)));
-      onNotify('success', 'Penugasan dihapus', `${confirmDelete.ids.length} penugasan guru dihapus.`);
+    try {
+      await onUpdateData(
+        (prev) => ({
+          ...prev,
+          assignments: [...prev.assignments, nextItem],
+        }),
+        {rethrow: true},
+      );
+      onNotify('success', 'Penugasan Mapel disimpan', 'Langsung aktif pada login Guru Mapel.');
+      setAssignFormOpen(false);
+    } catch {
+      // Notifikasi error ditangani oleh handler sinkronisasi Firebase
     }
-    setConfirmDelete(null);
   };
 
-  const handleImportGuruRows = (rows: Record<string, string>[]) => {
+  const handleDeleteConfirmed = async () => {
+    if (!confirmDelete) return;
+    const count = confirmDelete.ids.length;
+    const mode = confirmDelete.mode;
+    const targetSet = new Set(confirmDelete.ids);
+    try {
+      if (mode === 'guru') {
+        await onUpdateData(
+          (prev) => ({
+            ...prev,
+            guruList: prev.guruList.filter((g) => !targetSet.has(g.id)),
+            assignments: prev.assignments.filter((a) => !targetSet.has(a.guruId)),
+          }),
+          {rethrow: true},
+        );
+        setSelectedIds((prev) => prev.filter((id) => !targetSet.has(id)));
+        onNotify('success', 'Guru dihapus', `${count} akun guru & penugasannya dihapus.`);
+      } else {
+        await onUpdateData(
+          (prev) => ({
+            ...prev,
+            assignments: prev.assignments.filter((a) => !targetSet.has(a.id)),
+          }),
+          {rethrow: true},
+        );
+        setSelectedAssignIds((prev) => prev.filter((id) => !targetSet.has(id)));
+        onNotify('success', 'Penugasan dihapus', `${count} penugasan guru dihapus.`);
+      }
+      setConfirmDelete(null);
+    } catch {
+      // Pertahankan dialog konfirmasi bila gagal menyimpan ke server
+    }
+  };
+
+  const handleImportGuruRows = async (
+    rows: Record<string, string>[],
+  ): Promise<ImportSummaryResult> => {
     let added = 0;
     let updated = 0;
     let skipped = 0;
 
-    onUpdateData((prev) => {
-      const list = [...prev.guruList];
-      for (const row of rows) {
-        const nama = pickField(row, ['nama lengkap & gelar', 'nama_lengkap', 'nama']);
-        const username = pickField(row, ['username']).replace(/\s+/g, '');
-        const password = pickField(row, ['password']) || '123456';
-        if (!nama || !username) {
-          skipped++;
-          continue;
-        }
-        const nip = pickField(row, ['nip', 'nuptk']);
-        const nik = pickField(row, ['nik']);
-        const noHp = pickField(row, ['no hp', 'no_hp', 'hp']);
-        const idx = list.findIndex((g) => g.username.toLowerCase() === username.toLowerCase());
-        if (idx >= 0) {
-          list[idx] = {...list[idx], nama, nip, nik, username, password, noHp};
-          updated++;
-        } else {
-          list.push({id: createId('gr'), nama, nip, nik, username, password, noHp});
-          added++;
-        }
-      }
-      return {...prev, guruList: list};
-    });
+    try {
+      await onUpdateData((prev) => {
+        const list = [...prev.guruList];
+        const reservedLower = new Set([
+          ...prev.waliKelasList.map((w) => w.username.trim().toLowerCase()),
+          ...prev.operatorUsers.map((o) => o.username.trim().toLowerCase()),
+        ]);
 
-    onNotify('success', 'Impor Akun Guru Selesai', `${added} ditambah, ${updated} diperbarui.`);
-    return {added, updated, skipped};
+        for (const row of rows) {
+          const nama = pickField(row, [
+            'nama lengkap & gelar',
+            'nama lengkap',
+            'nama_lengkap',
+            'nama guru',
+            'nama',
+          ]).trim();
+          let username = pickField(row, ['username', 'user', 'id login', 'akun']).replace(
+            /\s+/g,
+            '',
+          );
+          const password = pickField(row, ['password', 'sandi', 'pass']).trim() || '123456';
+          if (!nama) {
+            skipped++;
+            continue;
+          }
+          if (!username) {
+            const slug = nama
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '.')
+              .replace(/^\.+|\.+$/g, '')
+              .slice(0, 24);
+            username = `guru.${slug || 'baru'}`;
+            let n = 2;
+            while (
+              reservedLower.has(username.toLowerCase()) ||
+              list.some((g) => g.username.toLowerCase() === username.toLowerCase())
+            ) {
+              username = `guru.${slug || 'baru'}${n++}`;
+            }
+          }
+          if (reservedLower.has(username.toLowerCase())) {
+            skipped++;
+            continue;
+          }
+
+          const nip = pickField(row, ['nip', 'nuptk']);
+          const nik = pickField(row, ['nik']);
+          const noHp = pickField(row, ['no hp', 'no_hp', 'hp', 'telepon', 'wa']);
+          const idx = list.findIndex((g) => g.username.toLowerCase() === username.toLowerCase());
+          if (idx >= 0) {
+            list[idx] = {...list[idx], nama, nip, nik, username, password, noHp};
+            updated++;
+          } else {
+            list.push({id: createId('gr'), nama, nip, nik, username, password, noHp});
+            added++;
+          }
+        }
+        return {...prev, guruList: list};
+      }, {rethrow: true});
+
+      onNotify('success', 'Impor Akun Guru Selesai', `${added} ditambah, ${updated} diperbarui.`);
+      return {
+        added,
+        updated,
+        skipped,
+        message:
+          skipped > 0
+            ? `Selesai: ${added} ditambah, ${updated} diperbarui, ${skipped} dilewati (kolom wajib kosong atau username bentrok dengan Wali Kelas/Operator).`
+            : undefined,
+      };
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data guru ke database.',
+      };
+    }
   };
 
-  const handleImportAssignRows = (rows: Record<string, string>[]) => {
+  const handleImportAssignRows = async (
+    rows: Record<string, string>[],
+  ): Promise<ImportSummaryResult> => {
     let added = 0;
     let skipped = 0;
 
-    onUpdateData((prev) => {
-      const nextAssignments = [...prev.assignments];
-      for (const row of rows) {
-        const uname = pickField(row, ['username guru', 'username']);
-        const namaGuru = pickField(row, ['nama guru', 'nama']);
-        const jen = normalizeJenjang(pickField(row, ['marhalah', 'jenjang']));
-        const maxK = jen === 'Wustho' ? 3 : 6;
-        const kls = Math.min(maxK, Math.max(1, Number(pickField(row, ['kelas'])) || 1));
-        const namaMapel = pickField(row, ['nama mata pelajaran', 'nama mapel', 'mapel']);
+    try {
+      await onUpdateData((prev) => {
+        const nextAssignments = [...prev.assignments];
+        for (const row of rows) {
+          const uname = pickField(row, ['username guru', 'username', 'user']).replace(/\s+/g, '');
+          const namaGuru = pickField(
+            row,
+            ['nama guru (referensi)', 'nama guru', 'guru', 'nama'],
+            ['mapel', 'pelajaran', 'kitab'],
+          );
+          const jen = normalizeJenjang(pickField(row, ['marhalah', 'jenjang', 'tingkat']));
+          const kls = parseKelasNumber(pickField(row, ['kelas', 'kls']), jen);
+          const namaMapel = pickField(
+            row,
+            ['nama mata pelajaran', 'nama mapel', 'mata pelajaran', 'mapel', 'kitab'],
+            ['guru'],
+          );
 
-        const guru =
-          prev.guruList.find((g) => g.username.toLowerCase() === uname.toLowerCase()) ||
-          prev.guruList.find((g) => g.nama.toLowerCase() === namaGuru.toLowerCase());
-        const mapel = prev.subjects.find(
-          (m) => m.jenjang === jen && m.kelas === kls && m.nama.toLowerCase() === namaMapel.toLowerCase(),
-        );
+          const normUname = normalizeCompareText(uname);
+          const normNamaGuru = normalizeCompareText(namaGuru);
+          const normNamaMapel = normalizeCompareText(namaMapel);
 
-        if (!guru || !mapel) {
-          skipped++;
-          continue;
+          const guru =
+            (normUname
+              ? prev.guruList.find((g) => normalizeCompareText(g.username) === normUname)
+              : undefined) ||
+            (normNamaGuru
+              ? prev.guruList.find((g) => normalizeCompareText(g.nama) === normNamaGuru)
+              : undefined);
+          const mapel = normNamaMapel
+            ? prev.subjects.find(
+                (m) =>
+                  m.jenjang === jen &&
+                  m.kelas === kls &&
+                  normalizeCompareText(m.nama) === normNamaMapel,
+              )
+            : undefined;
+
+          if (!guru || !mapel) {
+            skipped++;
+            continue;
+          }
+
+          const exists = nextAssignments.some(
+            (a) =>
+              a.guruId === guru.id && a.jenjang === jen && a.kelas === kls && a.mapelId === mapel.id,
+          );
+          if (!exists) {
+            nextAssignments.push({
+              id: createId('as'),
+              guruId: guru.id,
+              jenjang: jen,
+              kelas: kls,
+              mapelId: mapel.id,
+            });
+            added++;
+          } else {
+            skipped++;
+          }
         }
+        return {...prev, assignments: nextAssignments};
+      }, {rethrow: true});
 
-        const exists = nextAssignments.some(
-          (a) => a.guruId === guru.id && a.jenjang === jen && a.kelas === kls && a.mapelId === mapel.id,
-        );
-        if (!exists) {
-          nextAssignments.push({
-            id: createId('as'),
-            guruId: guru.id,
-            jenjang: jen,
-            kelas: kls,
-            mapelId: mapel.id,
-          });
-          added++;
-        } else {
-          skipped++;
-        }
-      }
-      return {...prev, assignments: nextAssignments};
-    });
-
-    onNotify('success', 'Impor Penugasan Selesai', `${added} penugasan ditambahkan.`);
-    return {added, updated: 0, skipped};
+      onNotify('success', 'Impor Penugasan Selesai', `${added} penugasan ditambahkan.`);
+      return {
+        added,
+        updated: 0,
+        skipped,
+        message:
+          skipped > 0
+            ? `Selesai: ${added} penugasan ditambahkan, ${skipped} dilewati (duplikat, guru belum terdaftar, atau nama mapel tidak cocok di kelas tersebut).`
+            : undefined,
+      };
+    } catch (err) {
+      return {
+        added: 0,
+        updated: 0,
+        skipped: rows.length,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan penugasan ke database.',
+      };
+    }
   };
 
   const allGuruSelected =
@@ -509,6 +655,34 @@ export function GuruView({data, onUpdateData, onNotify}: GuruViewProps) {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await onUpdateData(
+                                    (prev) => ({
+                                      ...prev,
+                                      guruList: prev.guruList.map((item) =>
+                                        item.id === g.id ? {...item, password: '123'} : item,
+                                      ),
+                                    }),
+                                    {rethrow: true},
+                                  );
+                                  onNotify(
+                                    'success',
+                                    `Password ${g.nama} direset`,
+                                    `Username: ${g.username} · Password baru: 123`,
+                                  );
+                                } catch {
+                                  // Error ditampilkan oleh handler sinkronisasi
+                                }
+                              }}
+                              className="inline-flex h-9 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+                              title="Reset Password ke 123"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Reset
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

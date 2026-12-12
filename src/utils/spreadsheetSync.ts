@@ -549,9 +549,16 @@ export function loadSyncConfig(): {appsScriptUrl: string; autoSync: boolean; fro
   return {appsScriptUrl: savedUrl, autoSync: savedAutoSync, fromQuery};
 }
 
+export function resolveShareableAppBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const origin = window.location.origin.replace(/^(https?:\/\/)ais-dev-/i, '$1ais-pre-');
+  const pathname = window.location.pathname === '/index.html' ? '/' : window.location.pathname;
+  return `${origin}${pathname}`;
+}
+
 export function buildShareableSpreadsheetAppUrl(appsScriptUrl: string, autoSync: boolean): string {
   const cleanUrl = appsScriptUrl.trim();
-  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const baseUrl = resolveShareableAppBaseUrl();
   if (!cleanUrl) return baseUrl;
   return `${baseUrl}?sheet=${encodeURIComponent(cleanUrl)}&autosync=${autoSync ? '1' : '0'}`;
 }
@@ -578,7 +585,7 @@ export async function fetchPublicSpreadsheetConfig(): Promise<{
 export async function pullDataFromSpreadsheet(
   url: string,
   currentData: AppData,
-  options?: {skipIfEmpty?: boolean},
+  options?: {skipIfEmpty?: boolean; preserveOperatorAuth?: boolean},
 ): Promise<AppData> {
   const endpoint = url.trim();
   if (!endpoint) throw new Error('URL Web App Apps Script belum diisi.');
@@ -783,7 +790,12 @@ export async function pullDataFromSpreadsheet(
       scores,
       monthlyAttendance,
       attendanceNotes,
-      operatorUsers: operatorUsers.length > 0 ? operatorUsers : currentData.operatorUsers,
+      operatorUsers:
+        options?.preserveOperatorAuth && currentData.operatorUsers.length > 0
+          ? currentData.operatorUsers
+          : operatorUsers.length > 0
+            ? operatorUsers
+            : currentData.operatorUsers,
       settings: {
         ...currentData.settings,
         appsScriptUrl: endpoint,
